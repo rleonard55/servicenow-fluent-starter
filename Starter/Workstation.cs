@@ -76,7 +76,7 @@ internal static partial class Workstation
         if (!NodePresent || !File.Exists(SdkEntry))
             return [];
         var result = await Sdk(["auth", "--list"], cancellationToken: cancellationToken);
-        var aliases = result.RequireSuccess("Reading saved ServiceNow accounts");
+        var aliases = ServiceNowOAuth.TerminalCodes().Replace(result.RequireSuccess("Reading saved ServiceNow accounts"), "");
         return AliasListing().Matches(aliases)
             .Select(match => (Instance: NormalizeInstance(match.Groups["host"].Value), Alias: match.Groups["alias"].Value))
             .Where(match => match.Instance is not null)
@@ -85,7 +85,7 @@ internal static partial class Workstation
     }
 
     internal static async Task<Connection> Configure(string instance, string? preferredAlias, IProgress<OperationProgress> progress,
-        Func<string[], Task<string?>> chooseKey, CancellationToken cancellationToken)
+        Func<string[], Task<string?>> chooseKey, Func<Uri?, CancellationToken, Task<string?>> requestCode, CancellationToken cancellationToken)
     {
         var steps = new ProgressSteps(progress, 4);
         steps.Next("Checking the ServiceNow tools…");
@@ -115,16 +115,27 @@ internal static partial class Workstation
         var result = saved is null ? null : await Sdk(query, cancellationToken: cancellationToken);
         if (result is null || NeedsServiceNowSignIn(result))
         {
-            steps.Update("Sign in to ServiceNow in your browser. Paste the authorization code in the setup console.");
-            var login = await Sdk(["auth", "--add", host, "--alias", alias, "--type", "oauth"], interactive: true, cancellationToken: cancellationToken);
-            login.RequireSuccess("ServiceNow sign-in");
+            steps.Update("Starting ServiceNow sign-in in your browser…");
+            var login = await ToolProcess.Run(Node, [SdkEntry, "auth", "--add", host, "--alias", alias, "--type", "oauth"],
+                toolPath: ToolPath, cancellationToken: cancellationToken,
+                environment: new Dictionary<string, string> { ["LOG_LEVEL"] = "info" },
+                redirectInteraction: (child, token) => ServiceNowOAuth.Complete(child, host, async (uri, promptToken) =>
+                {
+                    steps.Update("Paste the browser’s authorization code into the wizard.");
+                    var code = await requestCode(uri, promptToken);
+                    if (code is not null)
+                        steps.Update("Verifying the authorization code with ServiceNow…");
+                    return code;
+                }, token));
+            if (login.ExitCode != 0 || login.Error.Length > 0)
+                throw new InvalidOperationException(login.Error, new ToolProcess.ToolFailure("ServiceNow sign-in", login));
             steps.Update("Verifying the saved ServiceNow sign-in…");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             var updated = await ListInstances(timeout.Token);
             if (!updated.Any(item => item.Instance == instance && item.Alias.Equals(alias, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(
-                    "ServiceNow sign-in did not save a connection. Select Continue to open a new sign-in and paste the authorization code from that browser session into the setup console.",
+                    "The SDK reported saving credentials, but the expected ServiceNow connection was missing. Try signing in again.",
                     new ToolProcess.ToolFailure("Saving the ServiceNow sign-in", login));
             result = await Sdk(query, cancellationToken: cancellationToken);
         }

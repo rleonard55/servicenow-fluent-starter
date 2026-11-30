@@ -22,7 +22,8 @@ internal static partial class ToolProcess
 
     internal static async Task<Result> Run(string executable, IEnumerable<string> arguments,
         string? directory = null, string? toolPath = null, bool interactive = false, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null,
+        Func<Process, CancellationToken, Task<(string Output, string Error)>>? redirectInteraction = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable)
@@ -32,6 +33,7 @@ internal static partial class ToolProcess
             RedirectStandardInput = !interactive,
             RedirectStandardOutput = !interactive,
             RedirectStandardError = !interactive,
+            StandardInputEncoding = redirectInteraction is null ? null : new System.Text.UTF8Encoding(false),
             WorkingDirectory = directory ?? Workstation.Tools
         };
         if (toolPath is not null)
@@ -50,11 +52,26 @@ internal static partial class ToolProcess
             if (interactive)
                 SetConsoleTitle("ServiceNow Fluent Starter - Account setup");
             using var child = Process.Start(start) ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
-            using var cancellation = cancellationToken.Register(() =>
+            void StopChild()
             {
                 try { child.Kill(entireProcessTree: true); }
                 catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            });
+            }
+
+            using var cancellation = cancellationToken.Register(StopChild);
+            if (redirectInteraction is not null)
+            {
+                try
+                {
+                    var captured = await redirectInteraction(child, cancellationToken);
+                    return new Result(child.ExitCode, captured.Output, captured.Error, tool, command, false);
+                }
+                catch
+                {
+                    StopChild();
+                    throw;
+                }
+            }
             if (interactive)
             {
                 await child.WaitForExitAsync(cancellationToken);

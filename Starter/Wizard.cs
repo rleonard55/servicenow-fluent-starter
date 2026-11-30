@@ -197,7 +197,7 @@ internal sealed partial class Wizard : Form
             instanceLookup?.Cancel();
             if (await Run("Set up ServiceNow connection", async (progress, cancellationToken) =>
             {
-                connection = await Workstation.Configure(name, selected?.Alias, progress, ChooseCompanyKey, cancellationToken);
+                connection = await Workstation.Configure(name, selected?.Alias, progress, ChooseCompanyKey, RequestServiceNowCode, cancellationToken);
             }))
                 ShowStep(false);
         };
