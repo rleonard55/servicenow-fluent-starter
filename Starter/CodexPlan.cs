@@ -179,12 +179,13 @@ internal static partial class CodexPlan
 
     internal static string Handoff(Guid thread, ProjectDestination destination)
     {
+        const string implementation = " To implement the plan, continue in a Codex session with workspace write access.";
         if (destination == ProjectDestination.VsCode)
-            return "Saved the planning conversation. In VS Code, open Codex chat history to continue.";
+            return "Plan saved in Codex chat history in VS Code." + implementation;
 
-        return TryOpenConversation(thread)
-            ? "Opened the design conversation in Codex."
-            : $"The design conversation is saved in Codex. Resume it with codex resume {thread:D}.";
+        return (TryOpenConversation(thread)
+            ? "Opened the read-only planning conversation in Codex."
+            : $"The planning conversation was saved. Resume it with codex resume {thread:D}.") + implementation;
     }
 
     private static bool TryOpenConversation(Guid thread)
