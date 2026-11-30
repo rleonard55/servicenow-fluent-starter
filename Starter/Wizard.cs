@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,7 +24,9 @@ internal sealed partial class Wizard : Form
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Create app", primary: true);
-    private readonly ProgressBar progress = new() { Height = 4, Dock = DockStyle.Bottom, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 0 };
+    private readonly Panel progressFooter = new() { Height = 37, Dock = DockStyle.Bottom, Padding = new Padding(16, 0, 16, 9), Visible = false };
+    private readonly ProgressBar progress = new() { Height = 10, Dock = DockStyle.Bottom, Style = ProgressBarStyle.Continuous, AccessibleName = "Completed steps" };
+    private readonly Label stepStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly Panel header = new() { Dock = DockStyle.Top, Height = 59, Padding = new Padding(12, 8, 12, 4) };
     private readonly Label updateNotice = new()
     {
@@ -67,7 +70,9 @@ internal sealed partial class Wizard : Form
         body.Controls.Add(accounts);
         Controls.Add(body);
         Controls.Add(status);
-        Controls.Add(progress);
+        progressFooter.Controls.Add(stepStatus);
+        progressFooter.Controls.Add(progress);
+        Controls.Add(progressFooter);
         Controls.Add(header);
         BuildAccounts();
         BuildProject();
@@ -138,9 +143,9 @@ internal sealed partial class Wizard : Form
             if (name is null)
                 return;
             instanceLookup?.Cancel();
-            if (await Run(async () =>
+            if (await Run("Set up ServiceNow connection", async progress =>
             {
-                connection = await Workstation.Configure(name, selected?.Alias, new Progress<string>(UpdateStatus), ChooseCompanyKey);
+                connection = await Workstation.Configure(name, selected?.Alias, progress, ChooseCompanyKey);
             }))
                 ShowStep(false);
         };
@@ -190,10 +195,10 @@ internal sealed partial class Wizard : Form
         {
             if (!ValidateProject() || connection is null)
                 return;
-            await Run(async () =>
+            await Run("Create Fluent project", async progress =>
             {
                 await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text), parent.Text, connection, RepositoryName,
-                    new Progress<string>(UpdateStatus));
+                    progress);
                 UpdateStatus($"Created {package.Text} and opened it in VS Code.");
             });
         };
@@ -284,7 +289,8 @@ internal sealed partial class Wizard : Form
             .Select(control => control.Bottom).DefaultIfEmpty().Max() + layout.Padding.Bottom;
         var chromeHeight = Height - ClientSize.Height;
         var availableHeight = Screen.FromControl(this).WorkingArea.Height - chromeHeight;
-        ClientSize = new Size(ClientSize.Width, Math.Min(availableHeight, header.Height + contentHeight + status.Height + progress.Height));
+        var footerHeight = status.Height + (progressFooter.Visible ? progressFooter.Height : 0);
+        ClientSize = new Size(ClientSize.Width, Math.Min(availableHeight, header.Height + contentHeight + footerHeight));
     }
 
     private void SuggestNames()
@@ -335,29 +341,69 @@ internal sealed partial class Wizard : Form
         : name.EndsWith(".git", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".wiki", StringComparison.OrdinalIgnoreCase)
             ? "Choose a GitHub repo name without a .git or .wiki suffix." : null;
 
-    private async Task<bool> Run(Func<Task> operation)
+    private async Task<bool> Run(string operationName, Func<IProgress<OperationProgress>, Task> operation)
     {
         if (busy)
             return false;
         busy = true;
         accounts.Enabled = project.Enabled = false;
-        progress.MarqueeAnimationSpeed = 30;
+        var currentStep = 0;
+        var totalSteps = 0;
+        var stopwatch = Stopwatch.StartNew();
+        void RefreshStepStatus()
+        {
+            var time = stopwatch.Elapsed.ToString(@"m\:ss");
+            stepStatus.Text = totalSteps == 0
+                ? $"Starting · {time} elapsed"
+                : $"Step {currentStep} of {totalSteps} · {time} on this step";
+        }
+        using var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (_, _) => RefreshStepStatus();
+        var acceptingProgress = true;
+        var reporter = new Progress<OperationProgress>(value =>
+        {
+            if (!acceptingProgress)
+                return;
+            if (value.Step != currentStep)
+                stopwatch.Restart();
+            currentStep = value.Step;
+            totalSteps = value.Total;
+            progress.Maximum = value.Total;
+            progress.Value = value.Step - 1;
+            UpdateStatus(value.Message);
+            RefreshStepStatus();
+        });
+        progress.Value = 0;
+        RefreshStepStatus();
+        progressFooter.Show();
+        ResizeToStep(accounts.Visible ? accounts : project);
+        timer.Start();
+        UpdateStatus(operationName + "…");
         try
         {
-            await operation();
+            await operation(reporter);
             return true;
         }
         catch (Exception error)
         {
-            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            UpdateStatus("Could not complete this step. Review the error and try again.");
+            timer.Stop();
+            acceptingProgress = false;
+            var selected = instances.SelectedItem as Workstation.SavedInstance;
+            var report = new FailureReport(operationName, $"{status.Text} ({stepStatus.Text})", error,
+                [appName.Text, package.Text, repo.Text, parent.Text, Workstation.NormalizeInstance(instance.Text),
+                    connection?.Instance, connection?.Alias, selected?.Instance, selected?.Alias]);
+            FailureDialog.Show(this, report);
+            UpdateStatus("Could not complete this step. You can retry or change your input.");
             return false;
         }
         finally
         {
             busy = false;
             accounts.Enabled = project.Enabled = true;
-            progress.MarqueeAnimationSpeed = 0;
+            acceptingProgress = false;
+            timer.Stop();
+            progressFooter.Hide();
+            ResizeToStep(accounts.Visible ? accounts : project);
             UpdateContinue();
             if (project.Visible)
                 ValidateProject(updateStatus: false);

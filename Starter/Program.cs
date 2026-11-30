@@ -12,20 +12,29 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        ApplicationConfiguration.Initialize();
-        Application.SetColorMode(SystemColorMode.System);
+        var operation = "Start the wizard";
+        var step = "Initialize the Windows interface";
         try
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            ApplicationConfiguration.Initialize();
+            Application.SetColorMode(SystemColorMode.System);
             var executable = Environment.ProcessPath!;
             if (args is ["--apply-update", var parent] && int.TryParse(parent, out var parentId) && parentId > 0)
             {
-                if (WaitForExit(parentId) && File.Exists(InstalledExecutable) &&
-                    ReleaseUpdater.ReadVersion(executable) > ReleaseUpdater.ReadVersion(InstalledExecutable))
+                operation = "Apply automatic update";
+                step = "Wait for the running wizard to close";
+                if (!WaitForExit(parentId))
+                    return;
+                step = "Replace the installed executable";
+                if (File.Exists(InstalledExecutable) && ReleaseUpdater.ReadVersion(executable) > ReleaseUpdater.ReadVersion(InstalledExecutable))
                     ReplaceExecutable(executable);
                 return;
             }
             if (args.Contains("--install") || Path.GetFileName(executable).StartsWith("Install-", StringComparison.OrdinalIgnoreCase))
             {
+                operation = "Install the wizard";
+                step = "Install the executable and create the Start menu shortcut";
                 if (args.Contains("--quiet") || MessageBox.Show(
                     "Install ServiceNow Fluent Starter for this Windows user?", Name,
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
@@ -36,12 +45,14 @@ internal static class Program
                 }
                 return;
             }
+            step = "Open the main window";
             RunWizard(executable);
         }
         catch (Exception error)
         {
-            if (!args.Contains("--apply-update"))
-                MessageBox.Show(error.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            var report = new FailureReport(operation, step, error);
+            try { FailureDialog.Show(null, report); }
+            catch (Exception) { MessageBox.Show(report.Details, Name, MessageBoxButtons.OK, MessageBoxIcon.Error); }
             Environment.ExitCode = 1;
         }
     }

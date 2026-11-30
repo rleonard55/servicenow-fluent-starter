@@ -82,20 +82,22 @@ internal static partial class Workstation
             .ToArray();
     }
 
-    internal static async Task<Connection> Configure(string instance, string? preferredAlias, IProgress<string> status,
+    internal static async Task<Connection> Configure(string instance, string? preferredAlias, IProgress<OperationProgress> progress,
         Func<string[], Task<string?>> chooseKey)
     {
-        await EnsureTools(status, project: false);
-        await EnsureSdk(status);
+        var steps = new ProgressSteps(progress, 4);
+        steps.Next("Checking the ServiceNow tools…");
+        await EnsureTools(steps.Update, project: false);
+        await EnsureSdk(steps.Update);
         var host = $"https://{instance}{InstanceSuffix}";
-        status.Report("Reading saved ServiceNow accounts...");
+        steps.Next("Reading saved ServiceNow accounts…");
         SavedInstance[] aliases;
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
         {
             try { aliases = await ListInstances(timeout.Token); }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
             {
-                throw new TimeoutException("Reading the saved ServiceNow accounts timed out. Try again.");
+                throw new TimeoutException("Reading the saved ServiceNow accounts timed out. Try again.", error);
             }
         }
         var saved = aliases.FirstOrDefault(match => match.Instance == instance &&
@@ -104,50 +106,106 @@ internal static partial class Workstation
         if (saved is null && aliases.Any(match => match.Alias.Equals(alias, StringComparison.OrdinalIgnoreCase)))
             alias += "-" + Guid.NewGuid().ToString("N")[..8];
 
-        status.Report("Checking ServiceNow access and looking up your scope prefix...");
+        steps.Next("Checking ServiceNow access and looking up your scope prefix…");
         string[] query = ["query", "sys_properties", "--auth", alias, "--query", "name=sn_appauthor.all_company_keys",
             "--fields", "value", "--limit", "1", "--output", "json"];
         var result = saved is null ? null : await Sdk(query);
-        if (result is null || result.ExitCode != 0)
+        if (result is null || NeedsServiceNowSignIn(result))
         {
-            status.Report("Sign in to ServiceNow in your browser. Paste the authorization code in the setup console.");
-            (await Sdk(["auth", "--add", host, "--alias", alias, "--type", "oauth"], interactive: true))
-                .RequireSuccess("ServiceNow sign-in");
+            steps.Update("Sign in to ServiceNow in your browser. Paste the authorization code in the setup console.");
+            var login = await Sdk(["auth", "--add", host, "--alias", alias, "--type", "oauth"], interactive: true);
+            login.RequireSuccess("ServiceNow sign-in");
+            steps.Update("Verifying the saved ServiceNow sign-in…");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var updated = await ListInstances(timeout.Token);
+            if (!updated.Any(item => item.Instance == instance && item.Alias.Equals(alias, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException(
+                    "ServiceNow sign-in did not save a connection. Select Continue to open a new sign-in and paste the authorization code from that browser session into the setup console.",
+                    new ToolProcess.ToolFailure("Saving the ServiceNow sign-in", login));
             result = await Sdk(query);
         }
-        using var response = JsonDocument.Parse(result.RequireSuccess("Reading the ServiceNow company key"));
-        var value = response.RootElement.GetProperty("records").EnumerateArray().FirstOrDefault();
-        var keys = value.ValueKind == JsonValueKind.Object && value.TryGetProperty("value", out var raw)
-            ? Regex.Split(raw.GetString() ?? "", @"[,;\s]+").Where(key => KeyPattern().IsMatch(key)).Distinct().ToArray()
-            : [];
+        if (NeedsServiceNowSignIn(result))
+            throw new InvalidOperationException("ServiceNow did not accept the saved sign-in. Start a new sign-in and use the latest authorization code.",
+                new ToolProcess.ToolFailure("Verifying the ServiceNow sign-in", result));
+
+        var lookupDenied = ReadQueryFailure(result).Status == 403;
+        string[] keys = [];
+        if (lookupDenied)
+            steps.Update("ServiceNow denied access to the company-key lookup. Enter the key provided by your administrator.");
+        else
+        {
+            using var response = JsonDocument.Parse(result.RequireSuccess("Reading the ServiceNow company key"));
+            var value = response.RootElement.GetProperty("records").EnumerateArray().FirstOrDefault();
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("value", out var raw))
+                keys = Regex.Split(raw.GetString() ?? "", @"[,;\s]+").Where(key => KeyPattern().IsMatch(key)).Distinct().ToArray();
+        }
         var key = keys.Length == 1 ? keys[0] : await chooseKey(keys);
         if (key is null || !KeyPattern().IsMatch(key) || (keys.Length > 0 && !keys.Contains(key)))
-            throw new InvalidOperationException("Choose a valid ServiceNow company key to continue.");
+            throw new InvalidOperationException("Choose a valid ServiceNow company key to continue.",
+                lookupDenied ? new ToolProcess.ToolFailure("Reading the ServiceNow company key", result) : null);
 
         var connection = new Connection(instance, alias, $"x_{key}_");
+        steps.Next("Saving the ServiceNow connection…");
         await File.WriteAllTextAsync(ConnectionFile, JsonSerializer.Serialize(connection));
         return connection;
     }
 
+    private static bool NeedsServiceNowSignIn(ToolProcess.Result result)
+    {
+        var failure = ReadQueryFailure(result);
+        return failure.Status == 401 ||
+            failure.Message.StartsWith("Error refreshing token.", StringComparison.OrdinalIgnoreCase) ||
+            failure.Message.StartsWith("No credentials found for alias ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (int? Status, string Message) ReadQueryFailure(ToolProcess.Result result)
+    {
+        if (result.ExitCode == 0)
+            return (null, "");
+        try
+        {
+            using var response = JsonDocument.Parse(result.Output);
+            if (response.RootElement.ValueKind == JsonValueKind.Object &&
+                response.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+            {
+                var message = error.TryGetProperty("message", out var info) && info.ValueKind == JsonValueKind.String
+                    ? info.GetString() ?? "" : "";
+                if (error.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Number && status.TryGetInt32(out var code))
+                    return (code, message);
+                var match = TableApiStatus().Match(message);
+                return (match.Success && int.TryParse(match.Groups[1].Value, out code) ? code : null, message);
+            }
+        }
+        catch (JsonException) { }
+        return (null, "");
+    }
+
     internal static async Task CreateProject(string name, string package, string scope, string parent,
-        Connection connection, string? repoName, IProgress<string> status)
+        Connection connection, string? repoName, IProgress<OperationProgress> progress)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
-        await EnsureTools(status, project: true, github: repoName is not null);
-        await EnsureSdk(status);
-        var account = repoName is null ? null : await ConnectGitHub(status);
+        var steps = new ProgressSteps(progress, repoName is null ? 6 : 8);
+        steps.Next("Checking the project tools…");
+        await EnsureTools(steps.Update, project: true, github: repoName is not null);
+        await EnsureSdk(steps.Update);
+        GitHubAccount? account = null;
+        if (repoName is not null)
+        {
+            steps.Next("Verifying your GitHub account…");
+            account = await ConnectGitHub(steps.Update);
+        }
         var repository = account is not null ? $"{account.Login}/{repoName}" : null;
         if (repository is not null)
         {
-            status.Report($"Checking whether {repository} is available...");
+            steps.Update($"Checking whether {repository} is available…");
             await CheckRepositoryAvailability(repository);
         }
         CreateProjectDirectory(parent, project);
         try
         {
-            status.Report("Scaffolding the Fluent project...");
+            steps.Next("Scaffolding the Fluent project…");
             (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"], project))
                 .RequireSuccess("Scaffolding the app");
             (await RunNpm(["pkg", "set", $"devDependencies.@servicenow/sdk={SdkVersion}", $"engines.node={NodeVersion}",
@@ -156,11 +214,12 @@ internal static partial class Workstation
             await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
                 await instructions.CopyToAsync(file);
 
-            status.Report("Installing dependencies and building the app...");
+            steps.Next("Installing project dependencies. A fresh install may take a minute.");
             (await RunNpm(["install", "--prefer-online", "--no-fund"], project)).RequireSuccess("Installing dependencies");
+            steps.Next("Building the Fluent app…");
             (await RunNpm(["run", "build"], project)).RequireSuccess("Building the app");
 
-            status.Report("Committing the project...");
+            steps.Next("Committing the project…");
             await RunGit(["init", "--initial-branch=main"], project);
             if ((await ToolProcess.Run(Git!, ["config", "--get", "user.name"], project, ToolPath)).ExitCode != 0)
                 await RunGit(["config", "--local", "user.name", account?.Login ?? "ServiceNow Fluent Starter"], project);
@@ -172,7 +231,7 @@ internal static partial class Workstation
 
             if (repository is not null)
             {
-                status.Report($"Creating private GitHub repo {repository}...");
+                steps.Next($"Creating private GitHub repo {repository}…");
                 (await ToolProcess.Run(Gh!, ["repo", "create", repository, "--private", "--source=.", "--remote=origin", "--push"],
                     project, ToolPath)).RequireSuccess("Publishing the private repository");
             }
@@ -182,7 +241,7 @@ internal static partial class Workstation
             throw new InvalidOperationException($"{error.Message}\n\nLocal project: {project}", error);
         }
 
-        status.Report("Opening the project in VS Code...");
+        steps.Next("Opening the project in VS Code…");
         var editor = new System.Diagnostics.ProcessStartInfo(Code!) { UseShellExecute = false };
         editor.ArgumentList.Add(project);
         editor.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
@@ -220,13 +279,13 @@ internal static partial class Workstation
             result.RequireSuccess($"Checking whether {repository} is available");
     }
 
-    private static async Task<GitHubAccount> ConnectGitHub(IProgress<string> status)
+    private static async Task<GitHubAccount> ConnectGitHub(Action<string> status)
     {
         string[] account = ["api", "--hostname", "github.com", "user", "--jq", "{login,id}"];
         var result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath);
         if (result.ExitCode != 0)
         {
-            status.Report("Follow the GitHub sign-in instructions in the setup console and your browser.");
+            status("Follow the GitHub sign-in instructions in the setup console and your browser.");
             (await ToolProcess.Run(Gh!, ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
                 toolPath: ToolPath, interactive: true)).RequireSuccess("GitHub sign-in");
             result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath);
@@ -238,12 +297,12 @@ internal static partial class Workstation
         return user;
     }
 
-    private static async Task EnsureTools(IProgress<string> status, bool project, bool github = false)
+    private static async Task EnsureTools(Action<string> status, bool project, bool github = false)
     {
         Directory.CreateDirectory(Tools);
         if (!NodePresent)
         {
-            status.Report($"Installing Node.js {NodeVersion}...");
+            status($"Installing Node.js {NodeVersion}…");
             var name = $"node-v{NodeVersion}-win-x64.zip";
             var release = $"https://nodejs.org/dist/v{NodeVersion}";
             var checksums = await Http.GetStringAsync(release + "/SHASUMS256.txt");
@@ -252,19 +311,19 @@ internal static partial class Workstation
         }
         if (project && Git is null)
         {
-            status.Report("Installing Git...");
+            status("Installing Git…");
             await DownloadZip("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
                 "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd", MinGit);
         }
         if (github && Gh is null)
         {
-            status.Report("Installing GitHub CLI...");
+            status("Installing GitHub CLI…");
             await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
                 "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory);
         }
         if (project && Code is null)
         {
-            status.Report("Installing VS Code...");
+            status("Installing VS Code…");
             var winget = Path.Combine(LocalData, "Microsoft", "WindowsApps", "winget.exe");
             (await ToolProcess.Run(File.Exists(winget) ? winget : "winget.exe",
                 ["install", "--id", "Microsoft.VisualStudioCode", "--exact", "--scope", "user", "--silent",
@@ -295,12 +354,12 @@ internal static partial class Workstation
         }
     }
 
-    private static async Task EnsureSdk(IProgress<string> status)
+    private static async Task EnsureSdk(Action<string> status)
     {
         if (File.Exists(SdkEntry))
             return;
 
-        status.Report($"Installing ServiceNow SDK {SdkVersion}. This may take a minute on first use.");
+        status($"Installing ServiceNow SDK {SdkVersion}. This may take a minute on first use.");
         var staging = Path.Combine(Tools, $".sdk-install-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -315,7 +374,8 @@ internal static partial class Workstation
             await File.WriteAllTextAsync(Path.Combine(staging, "package.json"), JsonSerializer.Serialize(manifest), timeout.Token);
             var result = await RunNpm(["install", "--prefer-online", "--no-fund"], staging, cancellationToken: timeout.Token);
             if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
-                throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.");
+                throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.",
+                    new ToolProcess.ToolFailure("Installing the ServiceNow SDK", result));
             result.RequireSuccess("Installing the ServiceNow SDK");
             (await ToolProcess.Run(Node, [SdkEntryIn(staging), "--version"], staging, ToolPath, cancellationToken: timeout.Token))
                 .RequireSuccess("Verifying the installed ServiceNow SDK");
@@ -323,9 +383,9 @@ internal static partial class Workstation
             try { Directory.Move(staging, SdkDirectory); }
             catch (IOException) when (File.Exists(SdkEntry)) { } // Another wizard finished setup first.
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
         {
-            throw new TimeoutException("ServiceNow SDK installation timed out. Check your npm registry connection, then try again.");
+            throw new TimeoutException("ServiceNow SDK installation timed out. Check your npm registry connection, then try again.", error);
         }
         finally
         {
@@ -353,6 +413,19 @@ internal static partial class Workstation
         (await ToolProcess.Run(Git!, arguments, directory, ToolPath)).RequireSuccess($"Git {arguments[0]}");
 
     private static string? Find(params string[] paths) => paths.FirstOrDefault(File.Exists);
+
+    private sealed class ProgressSteps(IProgress<OperationProgress> progress, int total)
+    {
+        private int step;
+
+        internal void Next(string message)
+        {
+            step++;
+            Update(message);
+        }
+
+        internal void Update(string message) => progress.Report(new OperationProgress(step, total, message));
+    }
     private static string SystemProgram(params string[] parts) =>
         Path.Combine([Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), .. parts]);
 
@@ -368,4 +441,6 @@ internal static partial class Workstation
     private static partial Regex PrefixPattern();
     [GeneratedRegex(@"\AHTTP/\S+ 404(?: |\z)")]
     private static partial Regex MissingRepository();
+    [GeneratedRegex(@"\ATable API request failed:\s+([0-9]{3})\b")]
+    private static partial Regex TableApiStatus();
 }

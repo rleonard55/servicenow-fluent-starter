@@ -5,17 +5,19 @@ namespace ServiceNowFluent;
 
 internal static partial class ToolProcess
 {
-    internal record Result(int ExitCode, string Output, string Error)
+    internal record Result(int ExitCode, string Output, string Error, string Executable, string[] Arguments, bool Interactive)
     {
         internal string RequireSuccess(string operation)
         {
             if (ExitCode != 0)
-            {
-                var detail = string.IsNullOrWhiteSpace(Error) ? Output.Trim() : Error.Trim();
-                throw new InvalidOperationException(detail.Length == 0 ? operation + " failed." : operation + " failed.\n" + detail);
-            }
+                throw new ToolFailure(operation, this);
             return Output.Trim();
         }
+    }
+
+    internal sealed class ToolFailure(string operation, Result result) : InvalidOperationException($"{operation} failed.")
+    {
+        internal Result Result { get; } = result;
     }
 
     internal static async Task<Result> Run(string executable, IEnumerable<string> arguments,
@@ -34,6 +36,8 @@ internal static partial class ToolProcess
             start.Environment["PATH"] = toolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
+        var command = start.ArgumentList.ToArray();
+        var tool = Path.GetFileName(executable);
 
         var ownsConsole = interactive && AllocConsole();
         try
@@ -49,12 +53,12 @@ internal static partial class ToolProcess
             if (interactive)
             {
                 await child.WaitForExitAsync(cancellationToken);
-                return new Result(child.ExitCode, "", "");
+                return new Result(child.ExitCode, "", "", tool, command, true);
             }
             var output = child.StandardOutput.ReadToEndAsync(cancellationToken);
             var error = child.StandardError.ReadToEndAsync(cancellationToken);
             await child.WaitForExitAsync(cancellationToken);
-            return new Result(child.ExitCode, await output, await error);
+            return new Result(child.ExitCode, await output, await error, tool, command, false);
         }
         finally
         {
