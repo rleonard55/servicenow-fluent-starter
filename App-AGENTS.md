@@ -5,9 +5,12 @@
 - Run `npm run build` after changes.
 - Deploy with `npm run deploy:dev` only when explicitly requested. It builds locally first, stops if the build contains only the scaffold, and uses the ServiceNow authentication alias selected during setup.
 
-## From planning to implementation
+## Design agreement before implementation
 
-- Review the plan with the user. After approval, implement it in the project source and verify the generated app metadata. Use workspace write access for implementation and continue in the same conversation when available.
+- Do not begin app implementation until the user explicitly agrees to the design, minimum viable product (MVP) scope, acceptance criteria, and ordered roadmap. Start with a coherent MVP that delivers the core user outcome. Identify the remaining features and the order in which they should be added, with dependencies and reasons for that order.
+- Use Plan mode to develop the design and request answers to outstanding design questions. Record decisions, assumptions, and unresolved questions. Resolve questions that materially affect scope, security, data integrity, or the user experience before asking for design agreement.
+- Before building, present a workflow, infographic, structured outline, or another suitable representation of the proposed app. Show the actors, key steps, decisions, exceptions, and expected outcomes. Walk through representative scenarios with the user so they can test the plan and confirm alignment. Include view sketches when layout or information presentation needs agreement.
+- After agreement, implement the approved MVP in the project source and verify the generated app metadata. Use workspace write access for implementation and continue in the same conversation when available. Obtain renewed agreement before materially changing the approved design or adding roadmap features to the MVP.
 - Confirm the SDK alias from a normal local terminal before deploying. On Windows, open the project in a PowerShell terminal under the same Windows user that signed in through the wizard. Run `.\node_modules\.bin\now-sdk.cmd auth --list` and verify the alias and instance match `deploy:dev`.
 - If Codex cannot read the credential store, treat the alias as unverified in that session. If the terminal lists it, use an approved SDK command with access to the native credential store or run the authorized deployment from that terminal. Sign in again when the alias is missing there or ServiceNow rejects its credentials.
 
@@ -23,7 +26,9 @@
 
 - Prefer out-of-the-box ServiceNow features and supported APIs. Check what the platform already provides before adding custom code or components. If a built-in option calls for a small change to a requirement, explain the user-visible tradeoff and confirm the change with the user before proceeding.
 - Choose implementation details using the official documentation for the project's pinned SDK and target ServiceNow release. Treat code samples as references. Verify the app's required behavior and access through build and runtime checks.
-- Keep app artifacts and configuration in the application scope defined in `now.config.json`. Get explicit approval before changing Global settings or metadata, creating Global helper apps or scripts, or making other changes outside the app's scope.
+- Keep app artifacts and configuration in the application scope defined in `now.config.json`. Do not create or modify Global settings, metadata, helper apps, or helper scripts, or make other changes outside the app's scope, without explicit user approval covering those changes.
+- Do not change shared resources, tables, or data without explicit user approval covering the affected resources and permitted changes. This includes shared table schemas and fields, ACLs, cross-scope privileges, properties, and shared portal, taxonomy, or navigation configuration. Treat an app-scoped artifact that changes shared behavior as a shared-resource change; its scope alone does not authorize the effect.
+- Before requesting an exception, identify the exact resources and proposed changes, why they are needed, their impact on other consumers, and the validation and backout plan. General approval to build or deploy the app does not authorize Global, shared-resource, or other out-of-scope changes unless those changes were explicitly included in the approval.
 - When using update sets, verify the active scope and update set before editing. Capture related app changes in one named update set for that scope. Split changes only when necessary and document the reason and deployment order.
 - Keep Fluent source in Git and follow the app's established deployment path.
 
@@ -36,6 +41,7 @@
 
 ## App roles and record access
 
+- Keep ACLs as simple as possible while enforcing the agreed record and field controls. Prefer supported role and condition checks; use scripts only when needed to express the policy. Avoid redundant rules and unnecessary exceptions. Verify both permitted and denied operations rather than simplifying away required controls.
 - Define an app-scoped user role and an app-scoped admin role. Use these roles to control access to the app's records and features.
 - By default, app users can create records and can read or update only records they created. Protect the creator or ownership field used by access controls from user edits.
 - App admins can create records and can read or update any record in the app. Grant delete access to either role only when the app requirements explicitly call for it.
@@ -44,7 +50,7 @@
 ## All menu navigation
 
 - Give the app its own entry in the ServiceNow All menu, using a title users can recognize. Make it visible to the app user and admin roles by default.
-- Use clear module names and put common user tasks first. Group administrative modules so app admins can easily reach the configuration and components they manage. Set module visibility for the roles that need each entry.
+- Use clear, user-facing labels for menu items and modules. Organize and group them by user intent and related business tasks, with common tasks first. Make each group's purpose obvious and keep administrative configuration together. Avoid technical table names or vague labels unless they are meaningful to the audience. Set module visibility for the roles that need each entry.
 - Enforce access with ACLs on the underlying records and fields so the same permissions apply when users reach them directly.
 
 ## Workflow Studio and reusable logic
@@ -58,6 +64,12 @@
 
 Apply each section when the app uses the feature or its requirements call for it. Apply the shared intake rules and the matching intake type rules when both are relevant.
 
+### Dashboard and workspace design
+
+- Design dashboards and workspaces to be beautiful, purposeful, and accessible. Use consistent layouts, clear visual hierarchy, readable typography, considered spacing, and restrained color. Align the experience with supported ServiceNow design patterns.
+- Give every view an explicit audience and purpose. Make it obvious what question the view answers, what information users should take from it, and what action they can take next. Use descriptive titles, labels, and concise context; explain metrics, time periods, and active filters where needed. Include useful empty states and relevant drill-down paths.
+- Review representative views with the user as part of design agreement. Verify the implemented views with the intended roles for clarity, accessibility, and usefulness, as well as data accuracy and access.
+
 ### If the app includes a workspace
 
 - Consider a workspace when fulfillers regularly triage, manage, or resolve the app's work. Add one when the workflow warrants that dedicated experience.
@@ -65,7 +77,7 @@ Apply each section when the app uses the feature or its requirements call for it
 
 ### If the app accepts requests for fulfillment
 
-- Make the intake available in Employee Center Pro under the appropriate taxonomy topic. Keep the form simple and restrict availability to the intended audience.
+- Prefer Employee Center Pro for intake when it is available and fits the agreed design; it is a preference, not a requirement. Agree on another supported entry point when appropriate. For Employee Center intake, use the appropriate taxonomy topic. Keep the form simple and restrict availability to the intended audience.
 - Verify that an intended requester can find and submit the intake and that the submission reaches the fulfillment workflow. If employees need to track status, surface the submitted record in My Requests and verify that the requester can see it there.
 
 ### If a catalog item creates a requested item (RITM)
@@ -78,7 +90,9 @@ Apply each section when the app uses the feature or its requirements call for it
 
 ### If the app needs reporting
 
-- Provide a dashboard when users or administrators need status, workload, or outcome reporting. Match the dashboard to what its audience needs to monitor.
+- Agree on the questions, audience, and delivery needs before choosing a reporting surface. Prefer dynamic views with filtering, sorting, and drill-down in lists, portal pages, or dashboards for day-to-day exploration; make these accessible and understandable to the intended users.
+- Native ServiceNow reports are an option, especially when users require reports delivered by email on a regular schedule. Confirm the required report content, recipients, cadence, and target-instance support during planning, and verify the configured delivery when that feature is included in the approved scope.
+- Provide a dashboard when a consolidated view of status, workload, or outcomes serves the audience. Apply the dashboard and workspace design rules so each view communicates a clear purpose and useful information.
 
 ## Onboarding and help
 
