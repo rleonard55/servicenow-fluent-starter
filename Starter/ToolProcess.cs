@@ -28,6 +28,7 @@ internal static partial class ToolProcess
         {
             UseShellExecute = false,
             CreateNoWindow = !interactive,
+            RedirectStandardInput = !interactive,
             RedirectStandardOutput = !interactive,
             RedirectStandardError = !interactive,
             WorkingDirectory = directory ?? Workstation.Tools
@@ -55,6 +56,9 @@ internal static partial class ToolProcess
                 await child.WaitForExitAsync(cancellationToken);
                 return new Result(child.ExitCode, "", "", tool, command, true);
             }
+            // A console used for sign-in may have closed, leaving its stdin handle unusable.
+            // Give background tools a real pipe and send EOF without prompting.
+            child.StandardInput.Close();
             var output = child.StandardOutput.ReadToEndAsync(cancellationToken);
             var error = child.StandardError.ReadToEndAsync(cancellationToken);
             await child.WaitForExitAsync(cancellationToken);
