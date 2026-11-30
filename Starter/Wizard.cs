@@ -13,12 +13,16 @@ internal sealed partial class Wizard : Form
         : Dark ? Color.FromArgb(136, 217, 187) : Color.FromArgb(25, 109, 83);
     private readonly Panel accounts = new() { Dock = DockStyle.Fill, AutoScroll = true };
     private readonly Panel project = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private readonly Panel completion = new() { Dock = DockStyle.Fill, AutoScroll = true, Visible = false };
+    private readonly Label completionMessage = new() { AutoSize = true, MaximumSize = new Size(480, 0) };
+    private readonly Button close = Button("Close", primary: true);
     private readonly TextBox instance = new();
     private readonly ComboBox instances = Choices();
     private readonly TextBox appName = new();
     private readonly TextBox package = new();
     private readonly TextBox parent = new();
     private readonly ComboBox publishing = Choices();
+    private readonly ComboBox openAfterCreation = Choices();
     private readonly TextBox repo = new();
     private readonly Label status = new() { Height = 48, Dock = DockStyle.Bottom, Padding = new Padding(16, 3, 16, 4), AutoEllipsis = true };
     private readonly Button next = Button("Continue", primary: true);
@@ -66,6 +70,7 @@ internal sealed partial class Wizard : Form
         banner.Controls.Add(updateNotice);
         header.Controls.Add(banner);
         var body = new Panel { Dock = DockStyle.Fill };
+        body.Controls.Add(completion);
         body.Controls.Add(project);
         body.Controls.Add(accounts);
         Controls.Add(body);
@@ -76,6 +81,7 @@ internal sealed partial class Wizard : Form
         Controls.Add(header);
         BuildAccounts();
         BuildProject();
+        BuildCompletion();
         FormClosing += (_, e) =>
         {
             if (busy)
@@ -153,7 +159,7 @@ internal sealed partial class Wizard : Form
 
     private void BuildProject()
     {
-        var layout = BuildLayout(project, 7);
+        var layout = BuildLayout(project, 8);
         var summary = new Label { Name = "ConnectionSummary", AutoSize = true,
             ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Accent };
         layout.Controls.Add(summary);
@@ -185,6 +191,9 @@ internal sealed partial class Wizard : Form
             if (customRepo.Visible)
                 repo.Focus();
         };
+        openAfterCreation.Items.AddRange(["VS Code", "Antigravity IDE", "Project folder"]);
+        openAfterCreation.SelectedIndex = (int)ProjectDestination.VsCode;
+        layout.Controls.Add(Field("Open after creation", openAfterCreation));
         var settings = Button("Change instance");
         settings.Click += async (_, _) => await OpenConnections();
         layout.Controls.Add(Actions(create, settings));
@@ -195,13 +204,39 @@ internal sealed partial class Wizard : Form
         {
             if (!ValidateProject() || connection is null)
                 return;
-            await Run("Create Fluent project", async progress =>
+            string result = "";
+            if (await Run("Create Fluent project", async progress =>
             {
-                await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text), parent.Text, connection, RepositoryName,
-                    progress);
-                UpdateStatus($"Created {package.Text} and opened it in VS Code.");
-            });
+                result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
+                    parent.Text, connection, RepositoryName, (ProjectDestination)openAfterCreation.SelectedIndex, progress);
+            }))
+                ShowCompletion(result);
         };
+    }
+
+    private void BuildCompletion()
+    {
+        var layout = BuildLayout(completion, 3);
+        layout.Controls.Add(new Label
+        {
+            Text = "Project created",
+            Font = new Font(Font.FontFamily, 13, FontStyle.Bold),
+            AutoSize = true
+        });
+        layout.Controls.Add(completionMessage);
+        layout.Controls.Add(Actions(close));
+        close.Click += (_, _) => Close();
+    }
+
+    private void ShowCompletion(string message)
+    {
+        project.Hide();
+        status.Hide();
+        completionMessage.Text = message;
+        completion.Show();
+        AcceptButton = CancelButton = close;
+        ResizeToStep(completion);
+        close.Focus();
     }
 
     private string? RepositoryName => publishing.SelectedIndex switch
@@ -289,7 +324,7 @@ internal sealed partial class Wizard : Form
             .Select(control => control.Bottom).DefaultIfEmpty().Max() + layout.Padding.Bottom;
         var chromeHeight = Height - ClientSize.Height;
         var availableHeight = Screen.FromControl(this).WorkingArea.Height - chromeHeight;
-        var footerHeight = status.Height + (progressFooter.Visible ? progressFooter.Height : 0);
+        var footerHeight = (status.Visible ? status.Height : 0) + (progressFooter.Visible ? progressFooter.Height : 0);
         ClientSize = new Size(ClientSize.Width, Math.Min(availableHeight, header.Height + contentHeight + footerHeight));
     }
 

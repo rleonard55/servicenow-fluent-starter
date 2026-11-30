@@ -12,7 +12,7 @@ If publishing fails, the local project remains in place. Check the named GitHub 
 
 When an operation fails, choose **Copy report** in the error dialog to capture the step, app version, and tool diagnostics. The report masks common credentials, ServiceNow instance names, and user profile paths. Review it before sharing.
 
-The build runs locally. To deploy, run `npm run deploy:dev` from the generated project in VS Code. The editor launched by the wizard receives the starter's tool paths. The deploy command uses the local ServiceNow authentication alias selected during setup.
+Under **Open after creation**, choose **VS Code**, **Antigravity IDE**, or **Project folder**. If Antigravity is unavailable, the project opens in File Explorer. To deploy, run `npm run deploy:dev` from the generated project. The deploy command uses the local ServiceNow authentication alias selected during setup.
 
 ## Build the installer
 

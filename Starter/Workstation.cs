@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace ServiceNowFluent;
 
@@ -180,15 +181,15 @@ internal static partial class Workstation
         return (null, "");
     }
 
-    internal static async Task CreateProject(string name, string package, string scope, string parent,
-        Connection connection, string? repoName, IProgress<OperationProgress> progress)
+    internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
+        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
         var steps = new ProgressSteps(progress, repoName is null ? 6 : 8);
         steps.Next("Checking the project tools…");
-        await EnsureTools(steps.Update, project: true, github: repoName is not null);
+        await EnsureTools(steps.Update, project: true, github: repoName is not null, destination: destination);
         await EnsureSdk(steps.Update);
         GitHubAccount? account = null;
         if (repoName is not null)
@@ -241,11 +242,39 @@ internal static partial class Workstation
             throw new InvalidOperationException($"{error.Message}\n\nLocal project: {project}", error);
         }
 
-        steps.Next("Opening the project in VS Code…");
-        var editor = new System.Diagnostics.ProcessStartInfo(Code!) { UseShellExecute = false };
-        editor.ArgumentList.Add(project);
-        editor.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
-        System.Diagnostics.Process.Start(editor)?.Dispose();
+        return OpenProject(project, package, destination, steps);
+    }
+
+    private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps)
+    {
+        try
+        {
+            var (editor, editorName) = destination switch
+            {
+                ProjectDestination.VsCode => (Code, "VS Code"),
+                ProjectDestination.Antigravity => (FindAntigravity(), "Antigravity IDE"),
+                _ => (null, "")
+            };
+            if (editor is null)
+            {
+                steps.Next("Opening the project folder…");
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(project) { UseShellExecute = true })?.Dispose();
+                return destination == ProjectDestination.Folder
+                    ? $"Created {package} and opened its folder."
+                    : $"Created {package} and opened its folder. {editorName} was unavailable.";
+            }
+
+            steps.Next($"Opening the project in {editorName}…");
+            var start = new System.Diagnostics.ProcessStartInfo(editor) { UseShellExecute = false };
+            start.ArgumentList.Add(project);
+            start.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+            System.Diagnostics.Process.Start(start)?.Dispose();
+            return $"Created {package} and opened it in {editorName}.";
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            throw new InvalidOperationException($"The project was created, but could not be opened.\n\nLocal project: {project}", error);
+        }
     }
 
     private static void CreateProjectDirectory(string parent, string project)
@@ -297,7 +326,8 @@ internal static partial class Workstation
         return user;
     }
 
-    private static async Task EnsureTools(Action<string> status, bool project, bool github = false)
+    private static async Task EnsureTools(Action<string> status, bool project, bool github = false,
+        ProjectDestination destination = ProjectDestination.Folder)
     {
         Directory.CreateDirectory(Tools);
         if (!NodePresent)
@@ -321,7 +351,7 @@ internal static partial class Workstation
             await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
                 "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory);
         }
-        if (project && Code is null)
+        if (destination == ProjectDestination.VsCode && Code is null)
         {
             status("Installing VS Code…");
             var winget = Path.Combine(LocalData, "Microsoft", "WindowsApps", "winget.exe");
@@ -329,7 +359,7 @@ internal static partial class Workstation
                 ["install", "--id", "Microsoft.VisualStudioCode", "--exact", "--scope", "user", "--silent",
                     "--accept-package-agreements", "--accept-source-agreements"])).RequireSuccess("Installing VS Code");
         }
-        if (!NodePresent || (project && (Git is null || Code is null)) || (github && Gh is null))
+        if (!NodePresent || (project && Git is null) || (destination == ProjectDestination.VsCode && Code is null) || (github && Gh is null))
             throw new InvalidOperationException("Some tools could not be found after installation.");
     }
 
@@ -413,6 +443,28 @@ internal static partial class Workstation
         (await ToolProcess.Run(Git!, arguments, directory, ToolPath)).RequireSuccess($"Git {arguments[0]}");
 
     private static string? Find(params string[] paths) => paths.FirstOrDefault(File.Exists);
+
+    private static string? FindAntigravity()
+    {
+        string[] executableNames = ["Antigravity IDE.exe", "Antigravity.exe", "AntigravityIDE.exe"];
+        string[] directoryNames = ["Antigravity IDE", "Antigravity", "Google Antigravity IDE", "Google Antigravity"];
+        foreach (var executable in executableNames)
+        {
+            foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+            {
+                using var key = hive.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable}");
+                if (key?.GetValue(null) is string registered && File.Exists(registered))
+                    return registered;
+            }
+            foreach (var directory in directoryNames)
+            {
+                var candidate = Find(Path.Combine(LocalData, "Programs", directory, executable), SystemProgram(directory, executable));
+                if (candidate is not null)
+                    return candidate;
+            }
+        }
+        return null;
+    }
 
     private sealed class ProgressSteps(IProgress<OperationProgress> progress, int total)
     {
