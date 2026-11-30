@@ -25,7 +25,7 @@ internal sealed partial class Wizard
 
         using var picker = new Form
         {
-            Text = "Open an existing ServiceNow app",
+            Text = $"Import from {selected.Instance}{Workstation.InstanceSuffix}",
             ClientSize = new Size(500, 355),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
@@ -82,7 +82,7 @@ internal sealed partial class Wizard
         appName.ReadOnly = selection is not null;
         appName.Text = selection?.App.Name ?? "";
         package.Text = priorPackage;
-        import.Text = selection is null ? "Open existing app…" : "Create new app";
+        import.Text = selection is null ? "Import from ServiceNow…" : "Create new app";
         publishing.SelectedIndex = (int)(selection is null ? preferences.Repository : RepositoryMode.Local);
         ValidateProject();
         ResizeToStep(project);

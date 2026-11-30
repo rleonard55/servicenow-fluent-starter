@@ -28,7 +28,7 @@ internal sealed partial class Wizard : Form
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Continue to design", primary: true);
-    private readonly Button import = Button("Open existing app…");
+    private readonly Button import = Button("Import from ServiceNow…");
     private readonly TableLayoutPanel footer = new()
     {
         Dock = DockStyle.Bottom, Visible = false, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
