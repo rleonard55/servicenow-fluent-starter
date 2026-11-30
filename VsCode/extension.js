@@ -21,6 +21,21 @@ function activate(context) {
     };
     context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(preparePlan));
     preparePlan();
+
+    context.subscriptions.push(vscode.commands.registerCommand('fluentStarter.startCodexPlan', async () => {
+        const document = vscode.window.activeTextEditor?.document.uri;
+        const folder = (document && vscode.workspace.getWorkspaceFolder(document)) ?? vscode.workspace.workspaceFolders?.[0];
+        if (!folder) {
+            vscode.window.showInformationMessage('Open the project folder containing DESIGN-BRIEF.md to start the plan.');
+            return;
+        }
+        try {
+            await startPlan(folder);
+        } catch {
+            vscode.window.showInformationMessage('Open a new Codex chat, select Plan mode, and ask it to read DESIGN-BRIEF.md.');
+        }
+    }));
+
     let running = false;
     context.subscriptions.push(vscode.commands.registerCommand('fluentStarter.newApp', async () => {
         if (running) {
@@ -72,15 +87,55 @@ function activate(context) {
     }));
 }
 
+const briefName = 'DESIGN-BRIEF.md';
+const fallbackPrompt = 'Read DESIGN-BRIEF.md and AGENTS.md. Propose an implementation and verification plan for review. Ask about open decisions and wait for approval before implementing.';
+
+async function startPlan(folder, prompt = fallbackPrompt) {
+    if (vscode.workspace.isTrusted === false) {
+        vscode.window.showInformationMessage('Trust this workspace to open Codex planning.');
+        return;
+    }
+
+    const brief = vscode.Uri.joinPath(folder.uri, briefName);
+    try {
+        await vscode.workspace.fs.stat(brief);
+    } catch (error) {
+        if (error.code !== 'FileNotFound' && error.code !== 'ENOENT')
+            throw error;
+        vscode.window.showInformationMessage('Open the project folder containing DESIGN-BRIEF.md to start the plan.');
+        return;
+    }
+
+    const codex = vscode.extensions.getExtension('openai.chatgpt');
+    if (!codex) {
+        vscode.window.showInformationMessage('Install the Codex extension to plan in VS Code. Your design is saved in DESIGN-BRIEF.md.');
+        return;
+    }
+
+    await codex.activate();
+    await vscode.commands.executeCommand('chatgpt.openSidebar');
+    await vscode.commands.executeCommand('chatgpt.newChat');
+    // Older Codex extensions can still use the brief through the prompt.
+    try { await vscode.commands.executeCommand('chatgpt.addFileToThread', brief); } catch {}
+    await vscode.env.clipboard.writeText(prompt);
+    void vscode.window.showInformationMessage(
+        'Codex draft ready. Select Plan mode, then paste and send the prompt to start the conversation.',
+        'Copy prompt'
+    ).then(action => {
+        if (action === 'Copy prompt') return vscode.env.clipboard.writeText(prompt);
+    }).catch(() => {});
+}
 
 async function openPendingCodexChat() {
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
         if (folder.uri.scheme !== 'file')
             continue;
 
-        // The wizard writes this one-time marker in the generated workspace before opening it.
+        // The wizard writes this one-time file before opening the generated workspace.
         const marker = path.join(folder.uri.fsPath, '.git', 'fluent-starter-codex-plan');
+        let prompt;
         try {
+            prompt = await fs.readFile(marker, 'utf8');
             await fs.unlink(marker);
         } catch (error) {
             if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
@@ -88,16 +143,7 @@ async function openPendingCodexChat() {
             throw error;
         }
 
-        const codex = vscode.extensions.getExtension('openai.chatgpt');
-        if (!codex) {
-            vscode.window.showInformationMessage('Install the Codex extension to plan in VS Code. Your design is saved in DESIGN-BRIEF.md.');
-            return;
-        }
-
-        await codex.activate();
-        await vscode.commands.executeCommand('chatgpt.openSidebar');
-        await vscode.commands.executeCommand('chatgpt.newChat');
-        vscode.window.showInformationMessage('In Codex, select Plan mode, then paste and send the planning prompt copied by the wizard.');
+        await startPlan(folder, prompt.trim() || fallbackPrompt);
         return;
     }
 }

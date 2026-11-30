@@ -2,7 +2,7 @@
   "name": "servicenow-fluent-starter",
   "displayName": "ServiceNow Fluent Starter",
   "description": "Open the installed ServiceNow Fluent Starter from the Command Palette.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "fluent-starter",
   "engines": { "vscode": "^1.85.0" },
   "main": "./extension.js",
@@ -16,6 +16,11 @@
       {
         "command": "fluentStarter.newApp",
         "title": "New ServiceNow App",
+        "category": "Fluent Starter"
+      },
+      {
+        "command": "fluentStarter.startCodexPlan",
+        "title": "Start Codex Plan",
         "category": "Fluent Starter"
       }
     ]

@@ -309,7 +309,7 @@ internal sealed partial class Wizard : Form
                     designResult = planningChoice.CopyEditorPrompt(nativeCodex: true);
                     await Run("Open the design brief in VS Code", async (progress, token) =>
                     {
-                        await File.WriteAllTextAsync(Path.Combine(folder, ".git", DesignBrief.VsCodeHandoffFileName), "", token);
+                        await File.WriteAllTextAsync(Path.Combine(folder, ".git", DesignBrief.VsCodeHandoffFileName), PlanningChoice.Prompt, token);
                         result = Workstation.OpenProject(folder, projectName, destination, editorHandoff,
                             status => progress.Report(new(1, 1, status)), Path.Combine(folder, DesignBrief.FileName));
                     });
