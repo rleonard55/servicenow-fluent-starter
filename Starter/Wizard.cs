@@ -25,6 +25,11 @@ internal sealed partial class Wizard : Form
     private readonly Button create = Button("Create app", primary: true);
     private readonly ProgressBar progress = new() { Height = 4, Dock = DockStyle.Bottom, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 0 };
     private readonly Panel header = new() { Dock = DockStyle.Top, Height = 59, Padding = new Padding(12, 8, 12, 4) };
+    private readonly Label updateNotice = new()
+    {
+        Dock = DockStyle.Right, Width = 244, TextAlign = ContentAlignment.MiddleRight,
+        Padding = new Padding(0, 0, 10, 0), Visible = false
+    };
     private TableLayoutPanel instanceField = null!;
     private TableLayoutPanel instancePicker = null!;
     private bool loadingInstances;
@@ -55,6 +60,7 @@ internal sealed partial class Wizard : Form
             AutoSize = true,
             Location = new Point(10, 7)
         });
+        banner.Controls.Add(updateNotice);
         header.Controls.Add(banner);
         var body = new Panel { Dock = DockStyle.Fill };
         body.Controls.Add(project);
@@ -76,6 +82,12 @@ internal sealed partial class Wizard : Form
         };
     }
 
+    internal void ShowUpdateReady(Version version)
+    {
+        updateNotice.Text = $"v{version} installs when you close";
+        updateNotice.Visible = true;
+    }
+
     private void BuildAccounts()
     {
         var layout = BuildLayout(accounts, 5);
@@ -89,13 +101,26 @@ internal sealed partial class Wizard : Form
             Margin = new Padding(3, 0, 3, 7)
         });
         instancePicker = Field("Configured connections", instances);
-        instanceField = Field("ServiceNow instance name or URL", instance);
+        instance.PlaceholderText = "your-instance";
+        instanceField = Field("ServiceNow instance name", instance);
+        instanceField.Controls.Add(new Label
+        {
+            Text = Workstation.InstanceSuffix,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(6, 1, 0, 4)
+        }, 1, 1);
         layout.Controls.Add(instancePicker);
         layout.Controls.Add(instanceField);
         layout.Controls.Add(Actions(next, back));
         back.Click += (_, _) => ShowStep(false);
         instances.SelectedIndexChanged += (_, _) => UpdateInstanceChoice();
         instance.TextChanged += (_, _) => UpdateContinue();
+        instance.Validated += (_, _) =>
+        {
+            if (Workstation.NormalizeInstance(instance.Text) is string name)
+                instance.Text = name;
+        };
         next.Click += async (_, _) =>
         {
             var selected = instances.SelectedItem as Workstation.SavedInstance;
@@ -116,7 +141,7 @@ internal sealed partial class Wizard : Form
         var summary = new Label { Name = "ConnectionSummary", AutoSize = true,
             ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Accent };
         layout.Controls.Add(summary);
-        project.VisibleChanged += (_, _) => summary.Text = connection is null ? "" : $"{connection.Instance}.service-now.com ({connection.Alias})";
+        project.VisibleChanged += (_, _) => summary.Text = connection is null ? "" : $"{connection.Instance}{Workstation.InstanceSuffix} ({connection.Alias})";
         layout.Controls.Add(Field("App name", appName));
         layout.Controls.Add(Field("Project folder name", package));
         parent.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -191,7 +216,7 @@ internal sealed partial class Wizard : Form
             instancePicker.Visible = saved.Length > 0;
             var current = Array.FindIndex(saved, item => item.Instance == connection?.Instance && item.Alias == connection.Alias);
             instances.SelectedIndex = current >= 0 ? current : 0;
-            UpdateStatus(saved.Length > 0 ? "Choose a saved connection or add another instance." : "Enter your ServiceNow instance name or URL.");
+            UpdateStatus(saved.Length > 0 ? "Choose a saved connection or add another instance." : "Enter the part before .service-now.com.");
         }
         catch (Exception)
         {

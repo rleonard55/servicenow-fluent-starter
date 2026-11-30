@@ -9,10 +9,11 @@ namespace ServiceNowFluent;
 
 internal static partial class Workstation
 {
+    internal const string InstanceSuffix = ".service-now.com";
     internal record Connection(string Instance, string Alias, string ScopePrefix);
     internal record SavedInstance(string Instance, string Alias)
     {
-        public override string ToString() => $"{Instance}.service-now.com ({Alias})";
+        public override string ToString() => $"{Instance}{InstanceSuffix} ({Alias})";
     }
     private record GitHubAccount(string Login, long Id);
     private const string NodeVersion = "24.22.3";
@@ -55,8 +56,15 @@ internal static partial class Workstation
 
     internal static string? NormalizeInstance(string input)
     {
-        var match = InstancePattern().Match(input.Trim());
-        return match.Success ? match.Groups["instance"].Value.ToLowerInvariant() : null;
+        var name = input.Trim();
+        var host = name.TrimEnd('/');
+        if (host.EndsWith(InstanceSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            name = host[..^InstanceSuffix.Length];
+            if (name.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                name = name["https://".Length..];
+        }
+        return InstancePattern().IsMatch(name) ? name.ToLowerInvariant() : null;
     }
 
     internal static async Task<SavedInstance[]> ListInstances()
@@ -75,7 +83,7 @@ internal static partial class Workstation
         Func<string[], Task<string?>> chooseKey)
     {
         await EnsureTools(status, project: false);
-        var host = $"https://{instance}.service-now.com";
+        var host = $"https://{instance}{InstanceSuffix}";
         var aliases = await ListInstances();
         var saved = aliases.FirstOrDefault(match => match.Instance == instance &&
             (preferredAlias is null || match.Alias.Equals(preferredAlias, StringComparison.OrdinalIgnoreCase)));
@@ -286,7 +294,7 @@ internal static partial class Workstation
     private static string SystemProgram(params string[] parts) =>
         Path.Combine([Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), .. parts]);
 
-    [GeneratedRegex(@"^(?:https://)?(?<instance>[a-z0-9][a-z0-9-]*)(?:\.service-now\.com/?)?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InstancePattern();
     [GeneratedRegex(@"(?im)^\s*\*?\[(?<alias>[a-z0-9_-]+)\]\s*\r?\n\s*host\s*=\s*(?<host>\S+)")]
     private static partial Regex AliasListing();

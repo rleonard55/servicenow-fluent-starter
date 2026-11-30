@@ -7,6 +7,7 @@ internal static class Program
 {
     private const string Name = "ServiceNow Fluent Starter";
     private static readonly string InstallDirectory = Path.Combine(Workstation.LocalData, "Programs", Name);
+    private static readonly string InstalledExecutable = Path.Combine(InstallDirectory, "ServiceNowFluent.exe");
 
     [STAThread]
     private static void Main(string[] args)
@@ -16,6 +17,13 @@ internal static class Program
         try
         {
             var executable = Environment.ProcessPath!;
+            if (args is ["--apply-update", var parent] && int.TryParse(parent, out var parentId) && parentId > 0)
+            {
+                if (WaitForExit(parentId) && File.Exists(InstalledExecutable) &&
+                    ReleaseUpdater.ReadVersion(executable) > ReleaseUpdater.ReadVersion(InstalledExecutable))
+                    ReplaceExecutable(executable);
+                return;
+            }
             if (args.Contains("--install") || Path.GetFileName(executable).StartsWith("Install-", StringComparison.OrdinalIgnoreCase))
             {
                 if (args.Contains("--quiet") || MessageBox.Show(
@@ -24,32 +32,96 @@ internal static class Program
                 {
                     Install(executable);
                     if (!args.Contains("--quiet"))
-                        Process.Start(new ProcessStartInfo(Path.Combine(InstallDirectory, "ServiceNowFluent.exe")) { UseShellExecute = true });
+                        Process.Start(new ProcessStartInfo(InstalledExecutable) { UseShellExecute = true });
                 }
                 return;
             }
-            Application.Run(new Wizard());
+            RunWizard(executable);
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!args.Contains("--apply-update"))
+                MessageBox.Show(error.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
             Environment.ExitCode = 1;
+        }
+    }
+
+    private static void RunWizard(string executable)
+    {
+        using var wizard = new Wizard();
+        if (!string.Equals(executable, InstalledExecutable, StringComparison.OrdinalIgnoreCase))
+        {
+            Application.Run(wizard);
+            return;
+        }
+
+        var version = ReleaseUpdater.ReadVersion(executable);
+        using var http = ReleaseUpdater.CreateClient(version);
+        using var closing = new CancellationTokenSource();
+        var updater = new ReleaseUpdater(http, Path.Combine(Workstation.Tools, "updates"));
+        Task<ReleaseUpdater.Update?>? staged = null;
+        wizard.Shown += async (_, _) =>
+        {
+            staged = Task.Run(() => updater.Stage(version, closing.Token));
+            if (await staged is { } update && !wizard.IsDisposed)
+                wizard.ShowUpdateReady(update.Version);
+        };
+        Application.Run(wizard);
+
+        if (staged is { IsCompletedSuccessfully: true, Result: { } ready })
+        {
+            var installer = new ProcessStartInfo(ready.Installer) { UseShellExecute = false };
+            installer.ArgumentList.Add("--apply-update");
+            installer.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Process.Start(installer)?.Dispose();
+        }
+        else
+        {
+            closing.Cancel();
+            if (staged is not null)
+                Task.WhenAny(staged, Task.Delay(750)).GetAwaiter().GetResult();
+        }
+    }
+
+    private static bool WaitForExit(int parentId)
+    {
+        try
+        {
+            using var parent = Process.GetProcessById(parentId);
+            return parent.WaitForExit(15000);
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    private static void ReplaceExecutable(string source)
+    {
+        Directory.CreateDirectory(InstallDirectory);
+        if (string.Equals(source, InstalledExecutable, StringComparison.OrdinalIgnoreCase))
+            return;
+        var staging = Path.Combine(InstallDirectory, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.Copy(source, staging);
+            File.Move(staging, InstalledExecutable, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staging);
         }
     }
 
     private static void Install(string executable)
     {
-        Directory.CreateDirectory(InstallDirectory);
-        var target = Path.Combine(InstallDirectory, "ServiceNowFluent.exe");
-        if (!string.Equals(executable, target, StringComparison.OrdinalIgnoreCase))
-            File.Copy(executable, target, overwrite: true);
-
+        ReplaceExecutable(executable);
         var shellType = Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!;
         dynamic shell = Activator.CreateInstance(shellType)!;
         dynamic shortcut = shell.CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk"));
         try
         {
-            shortcut.TargetPath = target;
+            shortcut.TargetPath = InstalledExecutable;
             shortcut.Arguments = "";
             shortcut.WorkingDirectory = InstallDirectory;
             shortcut.Description = "Connect accounts and create ServiceNow Fluent projects";
