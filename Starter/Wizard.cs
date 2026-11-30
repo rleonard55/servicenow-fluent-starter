@@ -24,13 +24,13 @@ internal sealed partial class Wizard : Form
     private readonly ComboBox publishing = Choices();
     private readonly ComboBox openAfterCreation = Choices();
     private readonly TextBox repo = new();
-    private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Margin = Padding.Empty };
+    private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false, Margin = Padding.Empty };
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Create app", primary: true);
     private readonly TableLayoutPanel footer = new()
     {
-        Dock = DockStyle.Bottom, Height = 45, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
+        Dock = DockStyle.Bottom, Visible = false, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
     };
     private readonly ColumnStyle stepColumn = new(SizeType.Absolute, 0);
     private readonly RowStyle progressRow = new(SizeType.Absolute, 0);
@@ -205,6 +205,7 @@ internal sealed partial class Wizard : Form
     private void BuildProject()
     {
         var layout = BuildLayout(project, 8);
+        layout.Padding = new Padding(16, 7, 16, 14);
         var linkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : Accent;
         var currentInstance = new LinkLabel
         {
@@ -422,8 +423,15 @@ internal sealed partial class Wizard : Form
     {
         if (busy || !project.Visible)
             return false;
+        if (string.IsNullOrWhiteSpace(appName.Text))
+        {
+            create.Enabled = false;
+            if (updateStatus)
+                UpdateStatus(null);
+            return false;
+        }
+
         var error = connection is null ? "Connect your accounts to continue."
-            : string.IsNullOrWhiteSpace(appName.Text) ? "Enter an app name to suggest a project folder name."
             : FolderError(package.Text) is string folderError ? folderError
             : RepositoryName is string repository && RepoError(repository) is string repoError ? repoError
             : !Directory.Exists(parent.Text) ? "Choose an existing parent folder."
@@ -431,8 +439,7 @@ internal sealed partial class Wizard : Form
             : null;
         create.Enabled = error is null;
         if (updateStatus)
-            UpdateStatus(error ?? $"Project folder: {Path.Combine(parent.Text, package.Text)}\n" +
-                (RepositoryName is string name ? $"Private GitHub repo: {name}" : "Repository: local Git only"));
+            UpdateStatus(error);
         return error is null;
     }
 
@@ -576,15 +583,33 @@ internal sealed partial class Wizard : Form
     private void ShowWorkingProgress(bool visible)
     {
         footer.SuspendLayout();
-        stepColumn.Width = visible ? 114 : 0;
-        progressRow.Height = visible ? 13 : 0;
+        stepColumn.Width = visible ? LogicalToDeviceUnits(114) : 0;
+        progressRow.Height = visible ? LogicalToDeviceUnits(13) : 0;
         progress.Visible = stepStatus.Visible = visible;
-        footer.Height = visible ? 63 : 45;
         footer.ResumeLayout();
+        ResizeFooter();
     }
 
+    private void UpdateStatus(string? message)
+    {
+        status.Text = message ?? "";
+        ResizeFooter();
+    }
 
-    private void UpdateStatus(string message) => status.Text = message;
+    private void ResizeFooter()
+    {
+        var visible = busy || status.Text.Length > 0;
+        var width = Math.Max(1, ClientSize.Width - footer.Padding.Horizontal - (int)stepColumn.Width);
+        var textHeight = TextRenderer.MeasureText(status.Text, status.Font, new Size(width, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+        var height = footer.Padding.Vertical + Math.Max(LogicalToDeviceUnits(24), textHeight) + (int)progressRow.Height;
+        if (footer.Visible == visible && footer.Height == height)
+            return;
+
+        footer.Height = height;
+        footer.Visible = visible;
+        ResizeToStep(accounts.Visible ? accounts : project);
+    }
 
     private static TableLayoutPanel BuildLayout(Panel host, int rows)
     {
