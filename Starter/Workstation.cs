@@ -71,7 +71,10 @@ internal static partial class Workstation
     {
         if (!NodePresent)
             return [];
-        var aliases = (await Sdk(["auth", "--list"])).RequireSuccess("Reading local ServiceNow accounts");
+        var result = await Sdk(["auth", "--list"]);
+        if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
+            throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.");
+        var aliases = result.RequireSuccess("Loading the ServiceNow SDK and reading saved accounts");
         return AliasListing().Matches(aliases)
             .Select(match => (Instance: NormalizeInstance(match.Groups["host"].Value), Alias: match.Groups["alias"].Value))
             .Where(match => match.Instance is not null)
@@ -143,7 +146,7 @@ internal static partial class Workstation
                 await instructions.CopyToAsync(file);
 
             status.Report("Installing dependencies and building the app...");
-            (await RunNpm(["install", "--prefer-offline", "--no-fund"], project)).RequireSuccess("Installing dependencies");
+            (await RunNpm(["install", "--prefer-online", "--no-fund"], project)).RequireSuccess("Installing dependencies");
             (await RunNpm(["run", "build"], project)).RequireSuccess("Building the app");
 
             status.Report("Committing the project...");
@@ -282,7 +285,7 @@ internal static partial class Workstation
     }
 
     private static Task<ToolProcess.Result> Sdk(string[] arguments, string? directory = null, bool interactive = false) =>
-        RunNpm(["exec", "--yes", "--prefer-offline", $"--package=@servicenow/sdk@{SdkVersion}", "--", "now-sdk", .. arguments], directory, interactive);
+        RunNpm(["exec", "--yes", "--prefer-online", $"--package=@servicenow/sdk@{SdkVersion}", "--", "now-sdk", .. arguments], directory, interactive);
 
     private static Task<ToolProcess.Result> RunNpm(string[] arguments, string? directory = null, bool interactive = false) =>
         ToolProcess.Run(Node, [Npm, .. arguments], directory, ToolPath, interactive);
