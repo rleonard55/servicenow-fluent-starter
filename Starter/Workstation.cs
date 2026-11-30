@@ -35,7 +35,7 @@ internal static partial class Workstation
     private static string? Git => Find(Path.Combine(MinGit, "cmd", "git.exe"),
         Path.Combine(LocalData, "Programs", "Git", "cmd", "git.exe"), SystemProgram("Git", "cmd", "git.exe"));
     private static string? Gh => Find(Path.Combine(GitHubDirectory, "bin", "gh.exe"), SystemProgram("GitHub CLI", "gh.exe"));
-    private static string? Code => Find(UserCode, SystemProgram("Microsoft VS Code", "Code.exe"));
+    private static string? Code => Find(UserCode, SystemProgram("Microsoft VS Code", "Code.exe")) ?? FindRegisteredApplication("Code.exe");
     private static string ToolPath => string.Join(Path.PathSeparator, NodeDirectory, Path.GetDirectoryName(Git));
     private static readonly HttpClient Http = new();
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -186,14 +186,15 @@ internal static partial class Workstation
     }
 
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
-        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress, CancellationToken cancellationToken)
+        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress,
+        CancellationToken cancellationToken, EditorHandoff? editorHandoff = null)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
         var steps = new ProgressSteps(progress, repoName is null ? 6 : 8);
         steps.Next("Checking the project tools…");
-        await EnsureTools(steps.Update, project: true, github: repoName is not null, destination: destination, cancellationToken: cancellationToken);
+        await EnsureTools(steps.Update, project: true, github: repoName is not null, cancellationToken: cancellationToken);
         await EnsureSdk(steps.Update, cancellationToken);
         GitHubAccount? account = null;
         if (repoName is not null)
@@ -246,7 +247,7 @@ internal static partial class Workstation
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return OpenProject(project, package, destination, steps);
+        return OpenProject(project, package, destination, steps, editorHandoff);
     }
 
     internal static async Task PrepareProjectDependencies(IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
@@ -342,16 +343,41 @@ internal static partial class Workstation
     }
 
 
-    private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps)
+    internal static IEnumerable<ProjectDestination> AvailableDestinations()
+    {
+        if (FindEditor(ProjectDestination.VsCode) is not null)
+            yield return ProjectDestination.VsCode;
+        if (FindEditor(ProjectDestination.Antigravity) is not null)
+            yield return ProjectDestination.Antigravity;
+        yield return ProjectDestination.Folder;
+    }
+
+    internal static string DestinationName(ProjectDestination destination) => destination switch
+    {
+        ProjectDestination.VsCode => "VS Code",
+        ProjectDestination.Antigravity => "Antigravity IDE",
+        _ => "Project folder"
+    };
+
+    internal static string? FindEditor(ProjectDestination destination) => destination switch
+    {
+        ProjectDestination.VsCode => Code,
+        ProjectDestination.Antigravity => FindAntigravity(),
+        _ => null
+    };
+
+    private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps, EditorHandoff? editorHandoff)
     {
         try
         {
-            var (editor, editorName) = destination switch
+            if (editorHandoff?.Editor == destination)
             {
-                ProjectDestination.VsCode => (Code, "VS Code"),
-                ProjectDestination.Antigravity => (FindAntigravity(), "Antigravity IDE"),
-                _ => (null, "")
-            };
+                steps.Next("Preparing to open the project in the current editor window…");
+                File.WriteAllText(editorHandoff.ResultFile, project);
+                return $"Created {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
+            }
+            var editor = FindEditor(destination);
+            var editorName = DestinationName(destination);
             if (editor is null)
             {
                 steps.Next("Opening the project folder…");
@@ -368,7 +394,7 @@ internal static partial class Workstation
             System.Diagnostics.Process.Start(start)?.Dispose();
             return $"Created {package} and opened it in {editorName}.";
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             throw new InvalidOperationException($"The project was created, but could not be opened.\n\nLocal project: {project}", error);
         }
@@ -424,7 +450,7 @@ internal static partial class Workstation
     }
 
     private static async Task EnsureTools(Action<string> status, bool project, bool github = false,
-        ProjectDestination destination = ProjectDestination.Folder, CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Tools);
@@ -449,15 +475,7 @@ internal static partial class Workstation
             await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
                 "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory, cancellationToken);
         }
-        if (destination == ProjectDestination.VsCode && Code is null)
-        {
-            status("Installing VS Code…");
-            var winget = Path.Combine(LocalData, "Microsoft", "WindowsApps", "winget.exe");
-            (await ToolProcess.Run(File.Exists(winget) ? winget : "winget.exe",
-                ["install", "--id", "Microsoft.VisualStudioCode", "--exact", "--scope", "user", "--silent",
-                    "--accept-package-agreements", "--accept-source-agreements"], cancellationToken: cancellationToken)).RequireSuccess("Installing VS Code");
-        }
-        if (!NodePresent || (project && Git is null) || (destination == ProjectDestination.VsCode && Code is null) || (github && Gh is null))
+        if (!NodePresent || (project && Git is null) || (github && Gh is null))
             throw new InvalidOperationException("Some tools could not be found after installation.");
     }
 
@@ -546,20 +564,35 @@ internal static partial class Workstation
     private static string? FindAntigravity()
     {
         string[] executableNames = ["Antigravity IDE.exe", "Antigravity.exe", "AntigravityIDE.exe"];
-        string[] directoryNames = ["Antigravity IDE", "Antigravity", "Google Antigravity IDE", "Google Antigravity"];
+        string[] directoryNames = ["Antigravity IDE", "antigravity-ide", "Antigravity", "Google Antigravity IDE", "Google Antigravity"];
         foreach (var executable in executableNames)
         {
-            foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
-            {
-                using var key = hive.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable}");
-                if (key?.GetValue(null) is string registered && File.Exists(registered))
-                    return registered;
-            }
+            var registered = FindRegisteredApplication(executable);
+            if (registered is not null)
+                return registered;
             foreach (var directory in directoryNames)
             {
                 var candidate = Find(Path.Combine(LocalData, "Programs", directory, executable), SystemProgram(directory, executable));
                 if (candidate is not null)
                     return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static string? FindRegisteredApplication(string executable)
+    {
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        {
+            try
+            {
+                using var key = hive.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable}");
+                if (key?.GetValue(null) is string path && File.Exists(path))
+                    return path;
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Continue with the other hive or a standard installation directory.
             }
         }
         return null;

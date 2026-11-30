@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.1.12</Version>
+    <Version>0.1.13</Version>
     <ApplicationIcon>Assets/FluentStarter.ico</ApplicationIcon>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
@@ -15,6 +15,10 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../App-AGENTS.md" LogicalName="App-AGENTS.md" />
+    <EmbeddedResource Include="../VsCode/package.json" LogicalName="Editor.package.json" />
+    <EmbeddedResource Include="../VsCode/extension.js" LogicalName="Editor.extension.js" />
+    <EmbeddedResource Include="../VsCode/extension.vsixmanifest" LogicalName="Editor.extension.vsixmanifest" />
+    <EmbeddedResource Include="../VsCode/ContentTypes.xml" LogicalName="Editor.ContentTypes.xml" />
   </ItemGroup>
   <Target Name="CreateInstaller" AfterTargets="Publish" Condition="'$(PublishSingleFile)' == 'true'">
     <Copy SourceFiles="$(PublishDir)ServiceNowFluent.exe" DestinationFiles="$(PublishDir)Install-ServiceNowFluent.exe" />

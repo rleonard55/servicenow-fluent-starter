@@ -1,0 +1,64 @@
+const vscode = require('vscode');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+function activate(context) {
+    let running = false;
+    context.subscriptions.push(vscode.commands.registerCommand('fluentStarter.newApp', async () => {
+        if (running) {
+            vscode.window.showInformationMessage('The ServiceNow Fluent Starter wizard is already open.');
+            return;
+        }
+        running = true;
+        try {
+            const localData = process.env.LOCALAPPDATA;
+            if (process.platform !== 'win32' || !localData)
+                throw new Error('ServiceNow Fluent Starter requires Windows.');
+            const executable = path.join(localData, 'Programs', 'ServiceNow Fluent Starter', 'ServiceNowFluent.exe');
+            const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fluent-starter-vscode-'));
+            const resultFile = path.join(directory, 'project.txt');
+            let project;
+            try {
+                const editor = vscode.env.appName.toLowerCase().includes('antigravity') ? 'antigravity' : 'vscode';
+                await runWizard(executable, editor, resultFile);
+                try {
+                    project = await fs.readFile(resultFile, 'utf8');
+                } catch (error) {
+                    if (error.code !== 'ENOENT') throw error;
+                }
+            } finally {
+                await fs.unlink(resultFile).catch(() => {});
+                await fs.rmdir(directory).catch(() => {});
+            }
+            if (project)
+                await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(project), { forceReuseWindow: true });
+        } catch (error) {
+            vscode.window.showErrorMessage(error.code === 'ENOENT'
+                ? 'Install ServiceNow Fluent Starter before running this command.'
+                : `ServiceNow Fluent Starter: ${error.message}`);
+        } finally {
+            running = false;
+        }
+    }));
+}
+
+function runWizard(executable, editor, resultFile) {
+    const env = { ...process.env };
+    // The wizard runs Git independently of the editor's temporary config overrides.
+    for (const key of Object.keys(env)) {
+        if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i.test(key))
+            delete env[key];
+    }
+    return new Promise((resolve, reject) => {
+        const child = spawn(executable, ['--editor-result', editor, resultFile], { stdio: 'ignore', env });
+        child.once('error', reject);
+        child.once('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`The wizard exited with code ${code}.`));
+        });
+    });
+}
+
+module.exports = { activate };

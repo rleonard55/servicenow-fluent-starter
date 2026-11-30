@@ -4,7 +4,9 @@ On Windows x64, download `Install-ServiceNowFluent.exe` from this repository's R
 
 The installed wizard checks for stable GitHub releases in the background. Select **Check for updates** in the header to see check and download progress. An update must match GitHub's SHA-256 digest. Select **Restart and update** when it is ready, or let the starter apply it when you close the wizard. The installer shows progress while applying the update.
 
-Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow App** in the source workspace. The wizard opens directly to connection setup if needed. Pick a configured ServiceNow connection or enter the new instance name. The wizard adds `.service-now.com`, signs in if needed, and reads the company's scope prefix. Click the current instance name to switch connections later.
+Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow App** in the source workspace. In VS Code or Antigravity, open the Command Palette and run **Fluent Starter: New ServiceNow App**. The Windows installer registers the command in detected editors. Reload an editor that was open during setup. The command works in an empty window and can open the generated project in that window when you close the wizard.
+
+The wizard opens directly to connection setup if needed. Pick a configured ServiceNow connection or enter the new instance name. The wizard adds `.service-now.com`, signs in if needed, and reads the company's scope prefix. Click the current instance name to switch connections later.
 
 After setup, enter a display name and choose a parent folder. The wizard suggests a project folder and generates the ServiceNow scope from the selected connection and folder name. The scope is recorded in `now.config.json`. By default, the wizard creates a private GitHub repo named after the project. Choose **Private GitHub repo with a custom name** to override it, or **Local Git only** to skip GitHub entirely. The wizard prompts for GitHub sign-in only when publishing. Use a fresh project name for each app.
 

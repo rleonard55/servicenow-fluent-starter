@@ -6,3 +6,5 @@ internal enum ProjectDestination
     Antigravity,
     Folder
 }
+
+internal sealed record EditorHandoff(ProjectDestination Editor, string ResultFile);

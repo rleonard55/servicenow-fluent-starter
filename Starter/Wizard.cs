@@ -57,8 +57,16 @@ internal sealed partial class Wizard : Form
     private bool busy;
     private string priorPackage = "";
 
-    internal Wizard()
+    private readonly EditorHandoff? editorHandoff;
+
+    private sealed record OpenChoice(ProjectDestination Destination, string Label)
     {
+        public override string ToString() => Label;
+    }
+
+    internal Wizard(EditorHandoff? editorHandoff = null)
+    {
+        this.editorHandoff = editorHandoff;
         Text = "ServiceNow Fluent Starter";
         ClientSize = new Size(530, 390);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -243,8 +251,12 @@ internal sealed partial class Wizard : Form
             if (customRepo.Visible)
                 repo.Focus();
         };
-        openAfterCreation.Items.AddRange(["VS Code", "Antigravity IDE", "Project folder"]);
-        openAfterCreation.SelectedIndex = (int)ProjectDestination.VsCode;
+        var destinations = Workstation.AvailableDestinations();
+        if (editorHandoff is not null)
+            destinations = destinations.Where(destination => destination != editorHandoff.Editor).Prepend(editorHandoff.Editor);
+        openAfterCreation.Items.AddRange(destinations.Select(destination => new OpenChoice(destination,
+            Workstation.DestinationName(destination) + (destination == editorHandoff?.Editor ? " (this window)" : ""))).ToArray());
+        openAfterCreation.SelectedIndex = 0;
         layout.Controls.Add(Field("Open after creation", openAfterCreation));
         layout.Controls.Add(Actions(create));
         foreach (var input in new[] { appName, package, parent, repo })
@@ -254,11 +266,12 @@ internal sealed partial class Wizard : Form
         {
             if (!ValidateProject() || connection is null)
                 return;
+            var destination = (openAfterCreation.SelectedItem as OpenChoice)?.Destination ?? ProjectDestination.Folder;
             string result = "";
             if (await Run("Create Fluent project", async (progress, cancellationToken) =>
             {
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
-                    parent.Text, connection, RepositoryName, (ProjectDestination)openAfterCreation.SelectedIndex, progress, cancellationToken);
+                    parent.Text, connection, RepositoryName, destination, progress, cancellationToken, editorHandoff);
             }))
                 ShowCompletion(result);
         };
@@ -267,14 +280,19 @@ internal sealed partial class Wizard : Form
     private void BuildCompletion()
     {
         var layout = BuildLayout(completion, 3);
+        layout.Padding = new Padding(16, 12, 16, 16);
         layout.Controls.Add(new Label
         {
             Text = "Project created",
             Font = new Font(Font.FontFamily, 13, FontStyle.Bold),
             AutoSize = true
         });
+        completionMessage.Margin = new Padding(3, 2, 3, 12);
         layout.Controls.Add(completionMessage);
-        layout.Controls.Add(Actions(close));
+        close.MinimumSize = new Size(96, 34);
+        var actions = Actions(close);
+        actions.Height = 42;
+        layout.Controls.Add(actions);
         close.Click += (_, _) => Close();
     }
 

@@ -21,7 +21,8 @@ internal static partial class ToolProcess
     }
 
     internal static async Task<Result> Run(string executable, IEnumerable<string> arguments,
-        string? directory = null, string? toolPath = null, bool interactive = false, CancellationToken cancellationToken = default)
+        string? directory = null, string? toolPath = null, bool interactive = false, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable)
@@ -35,6 +36,9 @@ internal static partial class ToolProcess
         };
         if (toolPath is not null)
             start.Environment["PATH"] = toolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        if (environment is not null)
+            foreach (var entry in environment)
+                start.Environment[entry.Key] = entry.Value;
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
         var command = start.ArgumentList.ToArray();

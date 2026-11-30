@@ -36,6 +36,8 @@ internal static class Program
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
                 {
                     Install(executable);
+                    var editorIssue = Task.Run(TryRegisterEditorCommands).GetAwaiter().GetResult();
+                    ReportEditorIssue(editorIssue, null, quiet);
                     InstallPreparation.Run(quiet);
                     if (!quiet)
                         Process.Start(new ProcessStartInfo(InstalledExecutable) { UseShellExecute = true });
@@ -43,7 +45,13 @@ internal static class Program
                 return;
             }
             step = "Open the main window";
-            RunWizard(executable);
+            var handoff = args is ["--editor-result", var editor, var resultFile] ? editor switch
+            {
+                "vscode" => new EditorHandoff(ProjectDestination.VsCode, Path.GetFullPath(resultFile)),
+                "antigravity" => new EditorHandoff(ProjectDestination.Antigravity, Path.GetFullPath(resultFile)),
+                _ => throw new ArgumentException("Unknown editor command host.")
+            } : null;
+            RunWizard(executable, handoff);
         }
         catch (Exception error)
         {
@@ -54,10 +62,10 @@ internal static class Program
         }
     }
 
-    private static void RunWizard(string executable)
+    private static void RunWizard(string executable, EditorHandoff? handoff)
     {
         using var icon = Icon.ExtractAssociatedIcon(executable);
-        using var wizard = new Wizard();
+        using var wizard = new Wizard(handoff);
         if (icon is not null)
             wizard.Icon = icon;
         if (!string.Equals(executable, InstalledExecutable, StringComparison.OrdinalIgnoreCase))
@@ -170,7 +178,7 @@ internal static class Program
         };
         dialog.Shown += async (_, _) =>
         {
-            dialog.Report(new($"Step 1 of 3 · {step}", 0));
+            dialog.Report(new($"Step 1 of 4 · {step}", 0));
             try
             {
                 if (!await Task.Run(() => WaitForExit(parentId)))
@@ -180,12 +188,15 @@ internal static class Program
                 if (version > ReleaseUpdater.ReadVersion(InstalledExecutable))
                 {
                     step = $"Installing version {version}…";
-                    dialog.Report(new($"Step 2 of 3 · {step}", 33));
+                    dialog.Report(new($"Step 2 of 4 · {step}", 25));
                     await Task.Run(() => ReplaceExecutable(executable));
+                    step = "Registering editor commands…";
+                    dialog.Report(new($"Step 3 of 4 · {step}", 50));
+                    ReportEditorIssue(await Task.Run(TryRegisterEditorCommands), dialog, quiet: false);
                     step = "Preparing project dependencies…";
-                    dialog.Report(new($"Step 3 of 3 · {step}", 66));
+                    dialog.Report(new($"Step 4 of 4 · {step}", 75));
                     var updates = new Progress<OperationProgress>(update =>
-                        dialog.Report(new($"Step 3 of 3 · {update.Message}", 66)));
+                        dialog.Report(new($"Step 4 of 4 · {update.Message}", 75)));
                     await InstallPreparation.PrepareQuietly(updates);
                 }
                 installed = true;
@@ -206,6 +217,31 @@ internal static class Program
             Process.Start(new ProcessStartInfo(InstalledExecutable) { UseShellExecute = true })?.Dispose();
     }
 
+
+    private static async Task<Exception?> TryRegisterEditorCommands()
+    {
+        try
+        {
+            await EditorCommands.Install();
+            return null;
+        }
+        catch (Exception error)
+        {
+            return error;
+        }
+    }
+
+    private static void ReportEditorIssue(Exception? error, IWin32Window? owner, bool quiet)
+    {
+        if (error is null)
+            return;
+        var report = new FailureReport("Register editor commands", "Install the bundled editor extension",
+            new InvalidOperationException("The starter was installed. The editor command could not be registered.", error));
+        if (quiet)
+            Trace.TraceWarning(report.Summary);
+        else
+            FailureDialog.Show(owner, report);
+    }
 
     private static bool WaitForExit(int parentId)
     {
