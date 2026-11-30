@@ -9,6 +9,7 @@ internal sealed partial class Wizard
     ];
 
     private DesignBrief designDraft = new("", []);
+    private PlanningChoice planningChoice = new(Planner.SaveBrief, "Save brief only");
 
     private bool EditDesignBrief()
     {
@@ -27,7 +28,7 @@ internal sealed partial class Wizard
         };
         var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         dialog.Controls.Add(host);
-        var layout = BuildLayout(host, 6);
+        var layout = BuildLayout(host, 7);
         layout.Padding = new Padding(16, 13, 16, 14);
         const string promptLabel = "What should this app do? (optional)";
         layout.Controls.Add(new Label
@@ -71,12 +72,16 @@ internal sealed partial class Wizard
         for (var i = 0; i < choices.Length; i++)
             components.Controls.Add(choices[i], i % 2, i / 2);
         layout.Controls.Add(components);
-        layout.Controls.Add(new Label
-        {
-            Text = "Design details go to Codex in Plan mode and stay out of Git.",
-            AutoSize = true,
-            Margin = new Padding(0, 4, 0, 8)
-        });
+        var planner = Choices();
+        var available = PlanningChoice.Available(openAfterCreation.Items.OfType<OpenChoice>()
+            .Select(choice => choice.Destination).ToArray()).ToArray();
+        planner.Items.AddRange(available);
+        var defaultPlanner = OpenDestination == ProjectDestination.Antigravity ? Planner.Antigravity : Planner.Codex;
+        planner.SelectedItem = available.FirstOrDefault(choice => choice.Planner == (preferences.Planning ?? defaultPlanner))
+            ?? available[^1];
+        layout.Controls.Add(Field("Plan with", planner));
+        var hint = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 8) };
+        layout.Controls.Add(hint);
         var submit = Button("Create project", primary: true);
         submit.DialogResult = DialogResult.OK;
         var goBack = Button("Back");
@@ -87,7 +92,25 @@ internal sealed partial class Wizard
         dialog.AcceptButton = submit;
         dialog.CancelButton = goBack;
         DesignBrief ReadBrief() => new(prompt.Text, choices.Where(choice => choice.Checked).Select(choice => choice.Text).ToArray());
-        void UpdateSubmit() => submit.Text = ReadBrief().HasContent ? "Create and plan" : "Create project";
+        var publishToGitHub = RepositoryName is not null;
+        void UpdateSubmit()
+        {
+            var selected = (PlanningChoice)planner.SelectedItem!;
+            var hasBrief = ReadBrief().HasContent;
+            planner.Enabled = hasBrief;
+            hint.Text = hasBrief && selected.CanLaunch ? $"Plan with {selected.Name}. The brief stays out of Git."
+                : "The brief stays out of Git.";
+            submit.Text = (hasBrief, selected.CanLaunch, selected.Planner == Planner.SaveBrief, publishToGitHub) switch
+            {
+                (true, true, _, true) => "Publish and plan",
+                (true, true, _, false) => "Create and plan",
+                (true, false, false, true) => "Publish and copy prompt",
+                (true, false, false, false) => "Create and copy prompt",
+                (_, _, _, true) => "Create and publish",
+                _ => "Create project"
+            };
+        }
+        planner.SelectedIndexChanged += (_, _) => UpdateSubmit();
         prompt.TextChanged += (_, _) => UpdateSubmit();
         foreach (var choice in choices)
             choice.CheckedChanged += (_, _) => UpdateSubmit();
@@ -117,17 +140,36 @@ internal sealed partial class Wizard
         };
         var answer = dialog.ShowDialog(this);
         designDraft = ReadBrief();
+        if (answer == DialogResult.OK)
+            planningChoice = (PlanningChoice)planner.SelectedItem!;
         return answer == DialogResult.OK;
     }
 
-    private async Task<string> PlanProject(string folder)
+    private async Task<string> FinishDesign(string folder)
+    {
+        if (planningChoice.Planner == Planner.SaveBrief)
+            return "Saved the design brief locally.";
+        if (!planningChoice.CanLaunch)
+            return planningChoice.CopyEditorPrompt();
+        if (planningChoice.Planner == Planner.Codex)
+            return await PlanProjectInCodex(planningChoice.Executable!, folder);
+
+        var launched = await Run($"Start planning in {planningChoice.Name}", async (progress, token) =>
+        {
+            progress.Report(new(1, 1, $"Opening {planningChoice.Name} in Plan mode…"));
+            await planningChoice.LaunchCli(folder, token);
+        }, cancelLabel: "Cancel planning");
+        return launched ? $"Started a {planningChoice.Name} planning session."
+            : $"Saved the design brief locally. In {planningChoice.Name}, run /plan and ask it to read {DesignBrief.FileName}.";
+    }
+
+    private async Task<string> PlanProjectInCodex(string executable, string folder)
     {
         const string recovery = "Open the project in Codex, select Plan mode, and ask it to use " + DesignBrief.FileName + ".";
         Guid thread = default;
         var planned = await Run("Start Codex planning", async (progress, token) =>
         {
-            var executable = CodexPlan.FindExecutable()
-                ?? throw new InvalidOperationException("Install Codex and sign in to start planning.");
+
             thread = await CodexPlan.Start(executable, folder, progress, token);
         }, cancelLabel: "Cancel planning");
 

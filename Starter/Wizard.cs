@@ -58,6 +58,7 @@ internal sealed partial class Wizard : Form
     private string priorPackage = "";
 
     private readonly EditorHandoff? editorHandoff;
+    private WizardPreferences preferences = WizardPreferences.Load();
 
     private sealed record OpenChoice(ProjectDestination Destination, string Label)
     {
@@ -227,7 +228,9 @@ internal sealed partial class Wizard : Form
         currentInstance.LinkClicked += async (_, _) => await OpenConnections();
         layout.Controls.Add(Field("App name", appName));
         layout.Controls.Add(Field("Project folder name", package));
-        parent.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        parent.Text = Directory.Exists(preferences.ParentFolder)
+            ? preferences.ParentFolder!
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         var browse = Button("Browse");
         browse.Click += (_, _) =>
         {
@@ -236,15 +239,15 @@ internal sealed partial class Wizard : Form
                 parent.Text = picker.SelectedPath;
         };
         layout.Controls.Add(Field("Parent folder", parent, browse));
-        publishing.Items.AddRange(["Private GitHub repo using project name", "Private GitHub repo with a custom name", "Local Git only"]);
-        publishing.SelectedIndex = 0;
+        publishing.Items.AddRange(["Local Git only", "Publish private GitHub repo using project name", "Publish private GitHub repo with a custom name"]);
+        publishing.SelectedIndex = (int)preferences.Repository;
         layout.Controls.Add(Field("Repository", publishing));
         var customRepo = Field("Custom GitHub repo name", repo);
-        customRepo.Hide();
+        customRepo.Visible = SelectedRepositoryMode == RepositoryMode.GitHubCustomName;
         layout.Controls.Add(customRepo);
         publishing.SelectedIndexChanged += (_, _) =>
         {
-            customRepo.Visible = publishing.SelectedIndex == 1;
+            customRepo.Visible = SelectedRepositoryMode == RepositoryMode.GitHubCustomName;
             if (customRepo.Visible && repo.TextLength == 0)
                 repo.Text = package.Text;
             ValidateProject();
@@ -257,7 +260,8 @@ internal sealed partial class Wizard : Form
             destinations = destinations.Where(destination => destination != editorHandoff.Editor).Prepend(editorHandoff.Editor);
         openAfterCreation.Items.AddRange(destinations.Select(destination => new OpenChoice(destination,
             Workstation.DestinationName(destination) + (destination == editorHandoff?.Editor ? " (this window)" : ""))).ToArray());
-        openAfterCreation.SelectedIndex = 0;
+        openAfterCreation.SelectedItem = openAfterCreation.Items.OfType<OpenChoice>()
+            .FirstOrDefault(choice => choice.Destination == preferences.Editor) ?? openAfterCreation.Items[0];
         layout.Controls.Add(Field("Open after creation", openAfterCreation));
         layout.Controls.Add(Actions(create));
         foreach (var input in new[] { appName, package, parent, repo })
@@ -267,7 +271,7 @@ internal sealed partial class Wizard : Form
         {
             if (!ValidateProject() || connection is null || !EditDesignBrief())
                 return;
-            var destination = (openAfterCreation.SelectedItem as OpenChoice)?.Destination ?? ProjectDestination.Folder;
+            var destination = OpenDestination;
             string result = "";
             if (await Run("Create Fluent project", async (progress, cancellationToken) =>
             {
@@ -275,8 +279,12 @@ internal sealed partial class Wizard : Form
                     parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff);
             }))
             {
+                preferences = new(parent.Text, SelectedRepositoryMode, destination,
+                    designDraft.HasContent ? planningChoice.Planner : preferences.Planning);
+                if (!preferences.TrySave())
+                    result += "\n\nThe wizard could not save your preferences.";
                 if (designDraft.HasContent)
-                    result += "\n\n" + await PlanProject(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
+                    result += "\n\n" + await FinishDesign(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
                 if (!IsDisposed)
                     ShowCompletion(result);
             }
@@ -314,11 +322,16 @@ internal sealed partial class Wizard : Form
         close.Focus();
     }
 
-    private string? RepositoryName => publishing.SelectedIndex switch
+    private ProjectDestination OpenDestination =>
+        (openAfterCreation.SelectedItem as OpenChoice)?.Destination ?? ProjectDestination.Folder;
+
+    private RepositoryMode SelectedRepositoryMode => (RepositoryMode)publishing.SelectedIndex;
+
+    private string? RepositoryName => SelectedRepositoryMode switch
     {
-        1 => repo.Text.Trim(),
-        2 => null,
-        _ => package.Text
+        RepositoryMode.GitHubProjectName => package.Text,
+        RepositoryMode.GitHubCustomName => repo.Text.Trim(),
+        _ => null
     };
 
     private async Task OpenConnections()
@@ -410,6 +423,8 @@ internal sealed partial class Wizard : Form
             slug = "app-" + slug;
         if (package.Text == priorPackage)
             package.Text = slug;
+        if (SelectedRepositoryMode == RepositoryMode.GitHubCustomName && repo.Text == priorPackage)
+            repo.Text = slug;
         priorPackage = slug;
     }
 
