@@ -47,6 +47,12 @@
 - App admins can create records and can read or update any record in the app. Grant delete access to either role only when the app requirements explicitly call for it.
 - Document any intentional exception in the app requirements, including the affected roles, records, and actions. Cover the exception in the access tests.
 
+## App icon
+
+- Generate an app-specific icon that reflects the app's purpose and is recognizable to its intended users. Include the proposed icon in the design review and obtain user agreement before adopting it.
+- Keep the design simple, visually consistent with the app, and legible at small sizes and on the backgrounds where it appears. Store the approved icon as an app-owned asset in project source.
+- Verify the supported icon formats, sizes, and configuration against the pinned SDK and target release. Configure the icon on the app and applicable navigation surfaces where supported, and verify its appearance with the intended roles. Preserve the approval boundary for any shared-resource changes.
+
 ## All menu navigation
 
 - Give the app its own entry in the ServiceNow All menu, using a title users can recognize. Make it visible to the app user and admin roles by default.
