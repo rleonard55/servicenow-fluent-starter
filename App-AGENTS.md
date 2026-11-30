@@ -7,7 +7,7 @@
 
 ## From planning to implementation
 
-- Review the plan, implement it in the project source, and verify the generated app metadata before deployment. If the planning chat is read-only, continue in a local session with workspace write access. If it stays read-only, start a new write-enabled chat in this folder and provide the reviewed plan and design brief.
+- Review the plan with the user. After approval, implement it in the project source and verify the generated app metadata. Use workspace write access for implementation and continue in the same conversation when available.
 - Confirm the SDK alias from a normal local terminal before deploying. On Windows, open the project in a PowerShell terminal under the same Windows user that signed in through the wizard. Run `.\node_modules\.bin\now-sdk.cmd auth --list` and verify the alias and instance match `deploy:dev`.
 - If Codex cannot read the credential store, treat the alias as unverified in that session. If the terminal lists it, use an approved SDK command with access to the native credential store or run the authorized deployment from that terminal. Sign in again when the alias is missing there or ServiceNow rejects its credentials.
 

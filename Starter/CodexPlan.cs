@@ -78,17 +78,17 @@ internal static partial class CodexPlan
             if (plan.ValueKind == JsonValueKind.Undefined)
                 throw new InvalidOperationException("This Codex installation did not offer Plan mode. Update Codex and try again.");
 
-            progress?.Report(new(2, 3, "Preparing a read-only Codex conversation…"));
+            progress?.Report(new(2, 3, "Preparing Codex with workspace write access…"));
             var thread = await rpc.Call("thread/start", new
             {
                 cwd = project,
-                sandbox = "read-only",
-                approvalPolicy = "never",
+                sandbox = "workspace-write",
+                approvalPolicy = "on-request",
                 ephemeral = false
             }, token);
-            if (ReadString(thread.GetProperty("sandbox"), "type") != "readOnly"
-                || ReadString(thread, "approvalPolicy") is not (null or "never"))
-                throw new InvalidOperationException("Codex could not apply the requested read-only permissions.");
+            if (ReadString(thread.GetProperty("sandbox"), "type") != "workspaceWrite"
+                || ReadString(thread, "approvalPolicy") != "on-request")
+                throw new InvalidOperationException("Codex could not enable workspace write access with on-request approvals. Check the workspace permissions in Codex.");
 
             var threadId = ReadString(thread.GetProperty("thread"), "id");
             var model = ReadString(plan, "model") ?? ReadString(thread, "model");
@@ -191,12 +191,12 @@ internal static partial class CodexPlan
 
     internal static string Handoff(Guid thread, ProjectDestination destination)
     {
-        const string implementation = " App implementation is pending. Continue in a Codex session with workspace write access before deploying.";
+        const string implementation = " To implement the reviewed plan, switch out of Plan mode in this conversation and ask Codex to proceed.";
         if (destination == ProjectDestination.VsCode)
             return "Plan saved in Codex chat history in VS Code." + implementation;
 
         return (TryOpenConversation(thread)
-            ? "Opened the read-only planning conversation in Codex."
+            ? "Opened the planning conversation in Codex."
             : $"The planning conversation was saved. Resume it with codex resume {thread:D}.") + implementation;
     }
 
@@ -259,7 +259,7 @@ internal static partial class CodexPlan
             var message = document.RootElement;
             if (ReadString(message, "method") is not null && message.TryGetProperty("id", out var id))
             {
-                // Planning is read-only and this client has no approval or input UI for server-initiated requests.
+                // The wizard has no approval or input UI. Handle those requests in Codex after handoff.
                 await Send(new { id, error = new { code = -32601, message = "This client does not handle server requests." } }, token);
             }
             return message.Clone();

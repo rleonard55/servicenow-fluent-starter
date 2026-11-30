@@ -8,7 +8,7 @@ internal sealed record DesignBrief(string Prompt, IReadOnlyList<string> Componen
         "Include SDK compatibility and target-instance prerequisites, actor permissions and workflow transitions, " +
         "and the local build and focused ATF checks for the first DEV deployment. " +
         "Identify activation or browser checks and ask clarifying questions before implementation. " +
-        "Mark implementation as pending and explain that it needs a session with workspace write access. If the SDK credential store is inaccessible, " +
+        "Leave implementation pending until the user approves the plan in this conversation. If the SDK credential store is inaccessible, " +
         "mark the alias as unverified and check it from a normal local terminal before recommending sign-in.";
 
     internal bool HasContent => !string.IsNullOrWhiteSpace(Prompt) || Components.Count > 0;
