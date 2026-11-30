@@ -26,68 +26,78 @@ internal sealed partial class ReleaseUpdater(HttpClient http, string cachePath)
         return client;
     }
 
-    internal async Task<Update?> Stage(Version installedVersion, CancellationToken cancellationToken)
+    internal async Task<Update?> Stage(Version installedVersion, IProgress<UpdateProgress> progress, CancellationToken cancellationToken)
     {
-        try
+        progress.Report(new("Checking GitHub for updates…"));
+        RemoveAppliedUpdates(installedVersion);
+        using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        checkTimeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var release = await http.GetFromJsonAsync<Release>(LatestRelease, Json, checkTimeout.Token);
+        if (release is null || release.Draft || release.Prerelease || !TryVersion(release.TagName, out var version))
+            throw new InvalidDataException("GitHub did not return a valid stable release.");
+        if (version <= installedVersion)
+            return null;
+
+        var asset = release.Assets?.SingleOrDefault(item => item.Name == AssetName);
+        var url = $"https://github.com/{Repository}/releases/download/{release.TagName}/{AssetName}";
+        if (asset is null || asset.State != "uploaded" || asset.BrowserDownloadUrl != url ||
+            asset.Size is <= 0 or > MaximumInstallerSize || !Sha256Pattern().IsMatch(asset.Digest ?? ""))
+            throw new InvalidDataException($"Release v{version} does not have a valid Windows installer.");
+
+        Directory.CreateDirectory(cachePath);
+        var installer = Path.Combine(cachePath, $"Install-ServiceNowFluent-{version}.exe");
+        if (File.Exists(installer))
         {
-            RemoveAppliedUpdates(installedVersion);
-            using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            checkTimeout.CancelAfter(TimeSpan.FromSeconds(12));
-            var release = await http.GetFromJsonAsync<Release>(LatestRelease, Json, checkTimeout.Token);
-            if (release is null || release.Draft || release.Prerelease ||
-                !TryVersion(release.TagName, out var version) || version <= installedVersion)
-                return null;
-
-            var asset = release.Assets?.SingleOrDefault(item => item.Name == AssetName);
-            var url = $"https://github.com/{Repository}/releases/download/{release.TagName}/{AssetName}";
-            if (asset is null || asset.State != "uploaded" || asset.BrowserDownloadUrl != url ||
-                asset.Size is <= 0 or > MaximumInstallerSize || !Sha256Pattern().IsMatch(asset.Digest ?? ""))
-                return null;
-
-            Directory.CreateDirectory(cachePath);
-            var installer = Path.Combine(cachePath, $"Install-ServiceNowFluent-{version}.exe");
+            progress.Report(new($"Verifying the saved v{version} installer…"));
             if (await Matches(installer, asset, version, cancellationToken))
                 return new Update(version, installer);
+        }
 
-            var partial = Path.Combine(cachePath, Guid.NewGuid().ToString("N") + ".download");
-            try
+        using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        downloadTimeout.CancelAfter(TimeSpan.FromMinutes(10));
+        var token = downloadTimeout.Token;
+        var partial = Path.Combine(cachePath, Guid.NewGuid().ToString("N") + ".download");
+        try
+        {
+            var percent = 0;
+            progress.Report(new($"Downloading v{version}… 0%", 0));
+            using var response = await http.GetAsync(new Uri(url), HttpCompletionOption.ResponseHeadersRead, token);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is long length && length != asset.Size)
+                throw new InvalidDataException("The installer download size differs from the release metadata.");
+
+            await using (var input = await response.Content.ReadAsStreamAsync(token))
+            await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                using var response = await http.GetAsync(new Uri(url), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                response.EnsureSuccessStatusCode();
-                if (response.Content.Headers.ContentLength is long length && length != asset.Size)
-                    return null;
-
-                await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken))
-                await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                var buffer = new byte[81920];
+                long received = 0;
+                int count;
+                while ((count = await input.ReadAsync(buffer, token)) > 0)
                 {
-                    var buffer = new byte[81920];
-                    long received = 0;
-                    int count;
-                    while ((count = await input.ReadAsync(buffer, cancellationToken)) > 0)
+                    received += count;
+                    if (received > asset.Size)
+                        throw new InvalidDataException("The installer download is larger than expected.");
+                    await output.WriteAsync(buffer.AsMemory(0, count), token);
+                    var next = (int)(received * 100 / asset.Size);
+                    if (next != percent)
                     {
-                        received += count;
-                        if (received > asset.Size)
-                            return null;
-                        await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+                        percent = next;
+                        progress.Report(new($"Downloading v{version}… {percent}%", percent));
                     }
                 }
-                if (!await Matches(partial, asset, version, cancellationToken))
-                    return null;
-                File.Move(partial, installer, overwrite: true);
-                return new Update(version, installer);
             }
-            finally
-            {
-                File.Delete(partial);
-            }
+            progress.Report(new($"Verifying the v{version} installer…"));
+            if (!await Matches(partial, asset, version, token))
+                throw new InvalidDataException("The downloaded installer did not match the expected release version and checksum.");
+            File.Move(partial, installer, overwrite: true);
+            return new Update(version, installer);
         }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or JsonException
-            or UnauthorizedAccessException or InvalidOperationException)
+        finally
         {
-            // An unreachable release or failed download leaves the current installation in use.
-            return null;
+            File.Delete(partial);
         }
     }
+
 
     private static async Task<bool> Matches(string path, Asset asset, Version expectedVersion, CancellationToken cancellationToken)
     {

@@ -2,20 +2,26 @@ namespace ServiceNowFluent;
 
 internal static class InstallPreparation
 {
-    internal static void Run(bool quiet)
+    internal static async Task PrepareQuietly(IProgress<OperationProgress>? progress = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        try { await Workstation.PrepareProjectDependencies(progress, timeout.Token); }
+        catch (Exception error)
+        {
+            var report = new FailureReport("Prepare project dependencies during installation", "Prepare dependency cache", error);
+            System.Diagnostics.Trace.TraceWarning(report.Summary);
+        }
+    }
+
+    internal static void Run(bool quiet)
+    {
         if (quiet)
         {
-            try { Task.Run(() => Workstation.PrepareProjectDependencies(null, timeout.Token)).GetAwaiter().GetResult(); }
-            catch (Exception error)
-            {
-                var report = new FailureReport("Prepare project dependencies during installation", "Prepare dependency cache", error);
-                System.Diagnostics.Trace.TraceWarning(report.Summary);
-            }
+            Task.Run(() => PrepareQuietly()).GetAwaiter().GetResult();
             return;
         }
 
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         using var icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         using var dialog = new Form
         {

@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -84,19 +85,20 @@ internal static partial class Workstation
     }
 
     internal static async Task<Connection> Configure(string instance, string? preferredAlias, IProgress<OperationProgress> progress,
-        Func<string[], Task<string?>> chooseKey)
+        Func<string[], Task<string?>> chooseKey, CancellationToken cancellationToken)
     {
         var steps = new ProgressSteps(progress, 4);
         steps.Next("Checking the ServiceNow tools…");
-        await EnsureTools(steps.Update, project: false);
-        await EnsureSdk(steps.Update);
+        await EnsureTools(steps.Update, project: false, cancellationToken: cancellationToken);
+        await EnsureSdk(steps.Update, cancellationToken);
         var host = $"https://{instance}{InstanceSuffix}";
         steps.Next("Reading saved ServiceNow accounts…");
         SavedInstance[] aliases;
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
             try { aliases = await ListInstances(timeout.Token); }
-            catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
+            catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 throw new TimeoutException("Reading the saved ServiceNow accounts timed out. Try again.", error);
             }
@@ -110,20 +112,21 @@ internal static partial class Workstation
         steps.Next("Checking ServiceNow access and looking up your scope prefix…");
         string[] query = ["query", "sys_properties", "--auth", alias, "--query", "name=sn_appauthor.all_company_keys",
             "--fields", "value", "--limit", "1", "--output", "json"];
-        var result = saved is null ? null : await Sdk(query);
+        var result = saved is null ? null : await Sdk(query, cancellationToken: cancellationToken);
         if (result is null || NeedsServiceNowSignIn(result))
         {
             steps.Update("Sign in to ServiceNow in your browser. Paste the authorization code in the setup console.");
-            var login = await Sdk(["auth", "--add", host, "--alias", alias, "--type", "oauth"], interactive: true);
+            var login = await Sdk(["auth", "--add", host, "--alias", alias, "--type", "oauth"], interactive: true, cancellationToken: cancellationToken);
             login.RequireSuccess("ServiceNow sign-in");
             steps.Update("Verifying the saved ServiceNow sign-in…");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
             var updated = await ListInstances(timeout.Token);
             if (!updated.Any(item => item.Instance == instance && item.Alias.Equals(alias, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(
                     "ServiceNow sign-in did not save a connection. Select Continue to open a new sign-in and paste the authorization code from that browser session into the setup console.",
                     new ToolProcess.ToolFailure("Saving the ServiceNow sign-in", login));
-            result = await Sdk(query);
+            result = await Sdk(query, cancellationToken: cancellationToken);
         }
         if (NeedsServiceNowSignIn(result))
             throw new InvalidOperationException("ServiceNow did not accept the saved sign-in. Start a new sign-in and use the latest authorization code.",
@@ -141,6 +144,7 @@ internal static partial class Workstation
                 keys = Regex.Split(raw.GetString() ?? "", @"[,;\s]+").Where(key => KeyPattern().IsMatch(key)).Distinct().ToArray();
         }
         var key = keys.Length == 1 ? keys[0] : await chooseKey(keys);
+        cancellationToken.ThrowIfCancellationRequested();
         if (key is null || !KeyPattern().IsMatch(key) || (keys.Length > 0 && !keys.Contains(key)))
             throw new InvalidOperationException("Choose a valid ServiceNow company key to continue.",
                 lookupDenied ? new ToolProcess.ToolFailure("Reading the ServiceNow company key", result) : null);
@@ -182,40 +186,42 @@ internal static partial class Workstation
     }
 
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
-        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress)
+        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress, CancellationToken cancellationToken)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
         var steps = new ProgressSteps(progress, repoName is null ? 6 : 8);
         steps.Next("Checking the project tools…");
-        await EnsureTools(steps.Update, project: true, github: repoName is not null, destination: destination);
-        await EnsureSdk(steps.Update);
+        await EnsureTools(steps.Update, project: true, github: repoName is not null, destination: destination, cancellationToken: cancellationToken);
+        await EnsureSdk(steps.Update, cancellationToken);
         GitHubAccount? account = null;
         if (repoName is not null)
         {
             steps.Next("Verifying your GitHub account…");
-            account = await ConnectGitHub(steps.Update);
+            account = await ConnectGitHub(steps.Update, cancellationToken);
         }
         var repository = account is not null ? $"{account.Login}/{repoName}" : null;
         if (repository is not null)
         {
             steps.Update($"Checking whether {repository} is available…");
-            await CheckRepositoryAvailability(repository);
+            await CheckRepositoryAvailability(repository, cancellationToken);
         }
+        cancellationToken.ThrowIfCancellationRequested();
         CreateProjectDirectory(parent, project);
         try
         {
             steps.Next("Scaffolding the Fluent project…");
-            await ScaffoldProject(project, name, package, scope, connection.Alias);
+            await ScaffoldProject(project, name, package, scope, connection.Alias, cancellationToken);
             await using var instructions = Assembly.GetExecutingAssembly().GetManifestResourceStream("App-AGENTS.md")!;
             await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
-                await instructions.CopyToAsync(file);
+                await instructions.CopyToAsync(file, cancellationToken);
 
-            await InstallProjectDependencies(project, steps);
+            await InstallProjectDependencies(project, steps, cancellationToken);
             steps.Next("Building the Fluent app…");
-            (await RunNpm(["run", "build"], project)).RequireSuccess("Building the app");
+            (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
 
+            cancellationToken.ThrowIfCancellationRequested();
             steps.Next("Committing the project…");
             await RunGit(["init", "--initial-branch=main"], project);
             if ((await ToolProcess.Run(Git!, ["config", "--get", "user.name"], project, ToolPath)).ExitCode != 0)
@@ -228,16 +234,18 @@ internal static partial class Workstation
 
             if (repository is not null)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 steps.Next($"Creating private GitHub repo {repository}…");
                 (await ToolProcess.Run(Gh!, ["repo", "create", repository, "--private", "--source=.", "--remote=origin", "--push"],
-                    project, ToolPath)).RequireSuccess("Publishing the private repository");
+                    project, ToolPath, cancellationToken: cancellationToken)).RequireSuccess("Publishing the private repository");
             }
         }
-        catch (Exception error)
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
             throw new InvalidOperationException($"{error.Message}\n\nLocal project: {project}", error);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return OpenProject(project, package, destination, steps);
     }
 
@@ -273,40 +281,66 @@ internal static partial class Workstation
         }
     }
 
+    private static readonly JsonSerializerOptions ManifestFormat = new() { WriteIndented = true };
+
     private static async Task ScaffoldProject(string project, string name, string package, string scope,
         string? authAlias = null, CancellationToken cancellationToken = default)
     {
         (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"],
             project, cancellationToken: cancellationToken)).RequireSuccess("Scaffolding the app");
-        var deployScript = authAlias is null ? Array.Empty<string>() : new[] { $"scripts.deploy:dev=now-sdk install --auth {authAlias}" };
-        (await RunNpm(["pkg", "set", $"devDependencies.@servicenow/sdk={SdkVersion}", $"engines.node={NodeVersion}", .. deployScript],
-            project, cancellationToken: cancellationToken)).RequireSuccess("Configuring the project");
+        var manifestPath = Path.Combine(project, "package.json");
+        if (JsonNode.Parse(await File.ReadAllTextAsync(manifestPath, cancellationToken)) is not JsonObject manifest)
+            throw new InvalidDataException("The ServiceNow SDK did not generate a valid package.json.");
+
+        var dependencies = ManifestSection(manifest, "devDependencies");
+        dependencies["@servicenow/sdk"] = SdkVersion;
+        // Match npm's dependency ordering so existing dependency archives keep their cache key.
+        manifest["devDependencies"] = new JsonObject(dependencies.OrderBy(item => item.Key, StringComparer.Ordinal)
+            .Select(item => KeyValuePair.Create(item.Key, item.Value?.DeepClone())));
+        ManifestSection(manifest, "engines")["node"] = NodeVersion;
+        if (authAlias is not null)
+            ManifestSection(manifest, "scripts")["deploy:dev"] = $"now-sdk install --auth {authAlias}";
+        await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(ManifestFormat) + "\n", cancellationToken);
     }
 
-    private static async Task InstallProjectDependencies(string project, ProgressSteps steps)
+    private static JsonObject ManifestSection(JsonObject manifest, string name)
+    {
+        if (manifest[name] is JsonObject existing)
+            return existing;
+        var section = new JsonObject();
+        manifest[name] = section;
+        return section;
+    }
+
+    private static async Task InstallProjectDependencies(string project, ProgressSteps steps, CancellationToken cancellationToken)
     {
         steps.Next("Checking for cached project dependencies…");
         var cache = ProjectDependencyCache.ForProject(project, Tools);
         if (cache is { IsAvailable: true })
         {
             steps.Update("Restoring project dependencies from the local cache…");
-            if (await Task.Run(cache.TryRestore))
+            if (await Task.Run(() => cache.TryRestore(cancellationToken), cancellationToken))
                 return;
         }
 
         steps.Update("Installing project dependencies. A fresh install may take a minute.");
-        await InstallWithNpm(project);
+        await InstallWithNpm(project, cancellationToken);
         if (cache is not null)
         {
             steps.Update("Caching dependencies for future projects…");
-            try { await Task.Run(() => cache.Save()); }
+            try { await Task.Run(() => cache.Save(cancellationToken), cancellationToken); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
     }
 
-    private static async Task InstallWithNpm(string project, CancellationToken cancellationToken = default) =>
-        (await RunNpm(["install", "--prefer-online", "--no-fund"], project, cancellationToken: cancellationToken))
-        .RequireSuccess("Installing dependencies");
+    private static async Task InstallWithNpm(string project, CancellationToken cancellationToken)
+    {
+        var result = await RunNpm(["install", "--prefer-offline", "--no-fund"], project, cancellationToken: cancellationToken);
+        if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
+            result = await RunNpm(["install", "--prefer-online", "--no-fund"], project, cancellationToken: cancellationToken);
+        result.RequireSuccess("Installing dependencies");
+    }
+
 
     private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps)
     {
@@ -360,10 +394,10 @@ internal static partial class Workstation
         }
     }
 
-    private static async Task CheckRepositoryAvailability(string repository)
+    private static async Task CheckRepositoryAvailability(string repository, CancellationToken cancellationToken)
     {
         // The authenticated owner's repository is visible to the same CLI that will publish it.
-        var result = await ToolProcess.Run(Gh!, ["api", "--hostname", "github.com", "--include", $"repos/{repository}"], toolPath: ToolPath);
+        var result = await ToolProcess.Run(Gh!, ["api", "--hostname", "github.com", "--include", $"repos/{repository}"], toolPath: ToolPath, cancellationToken: cancellationToken);
         if (result.ExitCode == 0)
             throw new InvalidOperationException($"The GitHub repo {repository} is already in use. Choose another name.");
         var responseLine = result.Output.Split('\n', 2)[0].TrimEnd('\r');
@@ -371,20 +405,20 @@ internal static partial class Workstation
             result.RequireSuccess($"Checking whether {repository} is available");
     }
 
-    private static async Task<GitHubAccount> ConnectGitHub(Action<string> status)
+    private static async Task<GitHubAccount> ConnectGitHub(Action<string> status, CancellationToken cancellationToken)
     {
         string[] account = ["api", "--hostname", "github.com", "user", "--jq", "{login,id}"];
-        var result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath);
+        var result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath, cancellationToken: cancellationToken);
         if (result.ExitCode != 0)
         {
             status("Follow the GitHub sign-in instructions in the setup console and your browser.");
             (await ToolProcess.Run(Gh!, ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
-                toolPath: ToolPath, interactive: true)).RequireSuccess("GitHub sign-in");
-            result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath);
+                toolPath: ToolPath, interactive: true, cancellationToken: cancellationToken)).RequireSuccess("GitHub sign-in");
+            result = await ToolProcess.Run(Gh!, account, toolPath: ToolPath, cancellationToken: cancellationToken);
         }
         var user = JsonSerializer.Deserialize<GitHubAccount>(result.RequireSuccess("Verifying the GitHub account"), Json)
             ?? throw new InvalidOperationException("GitHub returned no account.");
-        (await ToolProcess.Run(Gh!, ["auth", "setup-git", "--hostname", "github.com"], toolPath: ToolPath))
+        (await ToolProcess.Run(Gh!, ["auth", "setup-git", "--hostname", "github.com"], toolPath: ToolPath, cancellationToken: cancellationToken))
             .RequireSuccess("Configuring GitHub credentials for Git");
         return user;
     }
@@ -421,7 +455,7 @@ internal static partial class Workstation
             var winget = Path.Combine(LocalData, "Microsoft", "WindowsApps", "winget.exe");
             (await ToolProcess.Run(File.Exists(winget) ? winget : "winget.exe",
                 ["install", "--id", "Microsoft.VisualStudioCode", "--exact", "--scope", "user", "--silent",
-                    "--accept-package-agreements", "--accept-source-agreements"])).RequireSuccess("Installing VS Code");
+                    "--accept-package-agreements", "--accept-source-agreements"], cancellationToken: cancellationToken)).RequireSuccess("Installing VS Code");
         }
         if (!NodePresent || (project && Git is null) || (destination == ProjectDestination.VsCode && Code is null) || (github && Gh is null))
             throw new InvalidOperationException("Some tools could not be found after installation.");

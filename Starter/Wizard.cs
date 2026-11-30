@@ -24,22 +24,35 @@ internal sealed partial class Wizard : Form
     private readonly ComboBox publishing = Choices();
     private readonly ComboBox openAfterCreation = Choices();
     private readonly TextBox repo = new();
-    private readonly Label status = new() { Height = 48, Dock = DockStyle.Bottom, Padding = new Padding(16, 3, 16, 4), AutoEllipsis = true };
+    private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Margin = Padding.Empty };
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Create app", primary: true);
-    private readonly Panel progressFooter = new() { Height = 37, Dock = DockStyle.Bottom, Padding = new Padding(16, 0, 16, 9), Visible = false };
-    private readonly ProgressBar progress = new() { Height = 10, Dock = DockStyle.Bottom, Style = ProgressBarStyle.Continuous, AccessibleName = "Completed steps" };
-    private readonly Label stepStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true };
-    private readonly Panel header = new() { Dock = DockStyle.Top, Height = 59, Padding = new Padding(12, 8, 12, 4) };
-    private readonly Label updateNotice = new()
+    private readonly TableLayoutPanel footer = new()
     {
-        Dock = DockStyle.Right, Width = 244, TextAlign = ContentAlignment.MiddleRight,
-        Padding = new Padding(0, 0, 10, 0), Visible = false
+        Dock = DockStyle.Bottom, Height = 45, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
     };
+    private readonly ColumnStyle stepColumn = new(SizeType.Absolute, 0);
+    private readonly RowStyle progressRow = new(SizeType.Absolute, 0);
+    private readonly ProgressBar progress = new()
+    {
+        Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 0), Style = ProgressBarStyle.Continuous,
+        AccessibleName = "Completed steps", Visible = false
+    };
+    private readonly Label stepStatus = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true, Visible = false,
+        Margin = new Padding(8, 0, 0, 0), AccessibleName = "Current step and elapsed time"
+    };
+    private readonly Panel header = new() { Dock = DockStyle.Top, Height = 59, Padding = new Padding(12, 8, 12, 4) };
+    private readonly Button updateButton = Button("Check for updates");
+    private readonly Button cancelOperation = Button("Cancel setup");
+
     private TableLayoutPanel instanceField = null!;
     private TableLayoutPanel instancePicker = null!;
     private CancellationTokenSource? instanceLookup;
+    private CancellationTokenSource? currentOperation;
+    private bool closeAfterCancellation;
     private Workstation.Connection? connection = Workstation.ReadConnection();
     private bool busy;
     private string priorPackage = "";
@@ -67,17 +80,30 @@ internal sealed partial class Wizard : Form
             AutoSize = true,
             Location = new Point(10, 7)
         });
-        banner.Controls.Add(updateNotice);
+        var headerActions = new Panel { Dock = DockStyle.Right, Width = 160, Padding = new Padding(0, 7, 9, 7) };
+        updateButton.Dock = DockStyle.Fill;
+        updateButton.Hide();
+        cancelOperation.Dock = DockStyle.Fill;
+        cancelOperation.Hide();
+        cancelOperation.Click += (_, _) => RequestCancellation();
+        headerActions.Controls.Add(cancelOperation);
+        headerActions.Controls.Add(updateButton);
+        banner.Controls.Add(headerActions);
         header.Controls.Add(banner);
         var body = new Panel { Dock = DockStyle.Fill };
         body.Controls.Add(completion);
         body.Controls.Add(project);
         body.Controls.Add(accounts);
         Controls.Add(body);
-        Controls.Add(status);
-        progressFooter.Controls.Add(stepStatus);
-        progressFooter.Controls.Add(progress);
-        Controls.Add(progressFooter);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(stepColumn);
+        footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        footer.RowStyles.Add(progressRow);
+        footer.Controls.Add(status, 0, 0);
+        footer.Controls.Add(stepStatus, 1, 0);
+        footer.Controls.Add(progress, 0, 1);
+        footer.SetColumnSpan(progress, 2);
+        Controls.Add(footer);
         Controls.Add(header);
         BuildAccounts();
         BuildProject();
@@ -85,7 +111,11 @@ internal sealed partial class Wizard : Form
         FormClosing += (_, e) =>
         {
             if (busy)
+            {
                 e.Cancel = true;
+                closeAfterCancellation = true;
+                RequestCancellation();
+            }
             else
                 instanceLookup?.Cancel();
         };
@@ -99,11 +129,18 @@ internal sealed partial class Wizard : Form
         };
     }
 
+    internal void EnableUpdateChecks(Action check)
+    {
+        updateButton.Click += (_, _) => check();
+        updateButton.Show();
+    }
+
     internal void ShowUpdateReady(Version version)
     {
-        updateNotice.Text = $"v{version} installs when you close";
-        updateNotice.Visible = true;
+        updateButton.Text = "Update ready";
+        updateButton.AccessibleDescription = $"Version {version} is ready to install.";
     }
+
 
     private void BuildAccounts()
     {
@@ -149,9 +186,9 @@ internal sealed partial class Wizard : Form
             if (name is null)
                 return;
             instanceLookup?.Cancel();
-            if (await Run("Set up ServiceNow connection", async progress =>
+            if (await Run("Set up ServiceNow connection", async (progress, cancellationToken) =>
             {
-                connection = await Workstation.Configure(name, selected?.Alias, progress, ChooseCompanyKey);
+                connection = await Workstation.Configure(name, selected?.Alias, progress, ChooseCompanyKey, cancellationToken);
             }))
                 ShowStep(false);
         };
@@ -218,10 +255,10 @@ internal sealed partial class Wizard : Form
             if (!ValidateProject() || connection is null)
                 return;
             string result = "";
-            if (await Run("Create Fluent project", async progress =>
+            if (await Run("Create Fluent project", async (progress, cancellationToken) =>
             {
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
-                    parent.Text, connection, RepositoryName, (ProjectDestination)openAfterCreation.SelectedIndex, progress);
+                    parent.Text, connection, RepositoryName, (ProjectDestination)openAfterCreation.SelectedIndex, progress, cancellationToken);
             }))
                 ShowCompletion(result);
         };
@@ -244,7 +281,8 @@ internal sealed partial class Wizard : Form
     private void ShowCompletion(string message)
     {
         project.Hide();
-        status.Hide();
+        footer.Hide();
+        updateButton.Hide();
         completionMessage.Text = message;
         completion.Show();
         AcceptButton = CancelButton = close;
@@ -337,7 +375,7 @@ internal sealed partial class Wizard : Form
             .Select(control => control.Bottom).DefaultIfEmpty().Max() + layout.Padding.Bottom;
         var chromeHeight = Height - ClientSize.Height;
         var availableHeight = Screen.FromControl(this).WorkingArea.Height - chromeHeight;
-        var footerHeight = (status.Visible ? status.Height : 0) + (progressFooter.Visible ? progressFooter.Height : 0);
+        var footerHeight = footer.Visible ? footer.Height : 0;
         ClientSize = new Size(ClientSize.Width, Math.Min(availableHeight, header.Height + contentHeight + footerHeight));
     }
 
@@ -389,12 +427,21 @@ internal sealed partial class Wizard : Form
         : name.EndsWith(".git", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".wiki", StringComparison.OrdinalIgnoreCase)
             ? "Choose a GitHub repo name without a .git or .wiki suffix." : null;
 
-    private async Task<bool> Run(string operationName, Func<IProgress<OperationProgress>, Task> operation)
+    private async Task<bool> Run(string operationName, Func<IProgress<OperationProgress>, CancellationToken, Task> operation)
     {
         if (busy)
             return false;
         busy = true;
+        using var cancellation = new CancellationTokenSource();
+        currentOperation = cancellation;
+        var previousCancel = CancelButton;
+        var updatesVisible = updateButton.Visible;
         accounts.Enabled = project.Enabled = false;
+        updateButton.Hide();
+        cancelOperation.Enabled = true;
+        cancelOperation.Show();
+        CancelButton = cancelOperation;
+        cancelOperation.DialogResult = DialogResult.None;
         var currentStep = 0;
         var totalSteps = 0;
         var stopwatch = Stopwatch.StartNew();
@@ -402,15 +449,15 @@ internal sealed partial class Wizard : Form
         {
             var time = stopwatch.Elapsed.ToString(@"m\:ss");
             stepStatus.Text = totalSteps == 0
-                ? $"Starting · {time} elapsed"
-                : $"Step {currentStep} of {totalSteps} · {time} on this step";
+                ? $"{time} elapsed"
+                : $"{currentStep} of {totalSteps} · {time}";
         }
         using var timer = new System.Windows.Forms.Timer { Interval = 1000 };
         timer.Tick += (_, _) => RefreshStepStatus();
         var acceptingProgress = true;
         var reporter = new Progress<OperationProgress>(value =>
         {
-            if (!acceptingProgress)
+            if (!acceptingProgress || cancellation.IsCancellationRequested)
                 return;
             if (value.Step != currentStep)
                 stopwatch.Restart();
@@ -423,14 +470,20 @@ internal sealed partial class Wizard : Form
         });
         progress.Value = 0;
         RefreshStepStatus();
-        progressFooter.Show();
+        ShowWorkingProgress(true);
         ResizeToStep(accounts.Visible ? accounts : project);
         timer.Start();
         UpdateStatus(operationName + "…");
         try
         {
-            await operation(reporter);
+            await operation(reporter, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
             return true;
+        }
+        catch (Exception) when (cancellation.IsCancellationRequested)
+        {
+            UpdateStatus("Setup cancelled. Any files or repositories already created were kept.");
+            return false;
         }
         catch (Exception error)
         {
@@ -447,14 +500,20 @@ internal sealed partial class Wizard : Form
         finally
         {
             busy = false;
+            currentOperation = null;
+            CancelButton = previousCancel;
+            cancelOperation.Hide();
+            updateButton.Visible = updatesVisible;
             accounts.Enabled = project.Enabled = true;
             acceptingProgress = false;
             timer.Stop();
-            progressFooter.Hide();
+            ShowWorkingProgress(false);
             ResizeToStep(accounts.Visible ? accounts : project);
             UpdateContinue();
             if (project.Visible)
                 ValidateProject(updateStatus: false);
+            if (closeAfterCancellation)
+                BeginInvoke((Action)Close);
         }
     }
 
@@ -481,8 +540,31 @@ internal sealed partial class Wizard : Form
         confirm.DialogResult = DialogResult.OK;
         dialog.Controls.Add(confirm);
         dialog.AcceptButton = confirm;
-        return Task.FromResult(dialog.ShowDialog(this) == DialogResult.OK ? field.Text.Trim() : null);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            return Task.FromResult<string?>(field.Text.Trim());
+        RequestCancellation();
+        return Task.FromResult<string?>(null);
     }
+
+    private void RequestCancellation()
+    {
+        if (currentOperation is not { IsCancellationRequested: false } cancellation)
+            return;
+        cancelOperation.Enabled = false;
+        UpdateStatus("Cancelling setup…");
+        _ = cancellation.CancelAsync();
+    }
+
+    private void ShowWorkingProgress(bool visible)
+    {
+        footer.SuspendLayout();
+        stepColumn.Width = visible ? 114 : 0;
+        progressRow.Height = visible ? 13 : 0;
+        progress.Visible = stepStatus.Visible = visible;
+        footer.Height = visible ? 63 : 45;
+        footer.ResumeLayout();
+    }
+
 
     private void UpdateStatus(string message) => status.Text = message;
 

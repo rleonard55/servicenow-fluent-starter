@@ -51,25 +51,26 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         return new ProjectDependencyCache(project, name, Path.Combine(tools, "project-dependencies-v1", key + ".zip"));
     }
 
-    internal bool TryRestore()
+    internal async Task<bool> TryRestore(CancellationToken cancellationToken)
     {
         // Stage on the project volume so an interrupted restore never exposes half an install.
         var staging = Path.Combine(Path.GetDirectoryName(project)!, $".fluent-dependencies-{Guid.NewGuid():N}");
         try
         {
-            ZipFile.ExtractToDirectory(archivePath, staging);
+            await ZipFile.ExtractToDirectoryAsync(archivePath, staging, cancellationToken);
             var modules = Path.Combine(staging, Modules);
             if (!File.Exists(Path.Combine(modules, ".bin", "now-sdk.cmd")))
                 return false;
 
             var lockPath = Path.Combine(staging, LockFile);
-            if (JsonNode.Parse(File.ReadAllText(lockPath)) is not JsonObject npmLock ||
+            if (JsonNode.Parse(await File.ReadAllTextAsync(lockPath, cancellationToken)) is not JsonObject npmLock ||
                 npmLock["packages"] is not JsonObject packages || packages[""] is not JsonObject rootPackage)
                 return false;
             npmLock["name"] = packageName;
             rootPackage["name"] = packageName;
-            File.WriteAllText(lockPath, npmLock.ToJsonString(LockFormat) + "\n");
+            await File.WriteAllTextAsync(lockPath, npmLock.ToJsonString(LockFormat) + "\n", cancellationToken);
 
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(modules, Path.Combine(project, Modules));
             File.Move(lockPath, Path.Combine(project, LockFile));
             return true;

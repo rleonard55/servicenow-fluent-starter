@@ -20,18 +20,10 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             Application.SetColorMode(SystemColorMode.System);
             var executable = Environment.ProcessPath!;
-            if (args is ["--apply-update", var parent] && int.TryParse(parent, out var parentId) && parentId > 0)
+            if (args is ["--apply-update", var parent, .. var options] && int.TryParse(parent, out var parentId)
+                && parentId > 0 && (options.Length == 0 || options is ["--restart"]))
             {
-                operation = "Apply automatic update";
-                step = "Wait for the running wizard to close";
-                if (!WaitForExit(parentId))
-                    return;
-                step = "Replace the installed executable";
-                if (File.Exists(InstalledExecutable) && ReleaseUpdater.ReadVersion(executable) > ReleaseUpdater.ReadVersion(InstalledExecutable))
-                {
-                    ReplaceExecutable(executable);
-                    InstallPreparation.Run(quiet: true);
-                }
+                ApplyUpdate(executable, parentId, restart: options.Length > 0);
                 return;
             }
             if (args.Contains("--install") || Path.GetFileName(executable).StartsWith("Install-", StringComparison.OrdinalIgnoreCase))
@@ -79,11 +71,66 @@ internal static class Program
         using var closing = new CancellationTokenSource();
         var updater = new ReleaseUpdater(http, Path.Combine(Workstation.Tools, "updates"));
         Task<ReleaseUpdater.Update?>? staged = null;
+        UpdateDialog? openCheck = null;
+        var lastProgress = new UpdateProgress("Checking GitHub for updates…");
+        var updates = new Progress<UpdateProgress>(update =>
+        {
+            lastProgress = update;
+            openCheck?.Report(update);
+        });
+        var restart = false;
+
+        Task<ReleaseUpdater.Update?> CheckForUpdates()
+        {
+            if (staged is { IsCompleted: false })
+                return staged;
+            lastProgress = new("Checking GitHub for updates…");
+            return staged = Task.Run(() => updater.Stage(version, updates, closing.Token));
+        }
+
+        wizard.EnableUpdateChecks(() =>
+        {
+            using var dialog = new UpdateDialog(version) { Icon = icon };
+            openCheck = dialog;
+            dialog.Shown += async (_, _) =>
+            {
+                var check = staged is { IsCompletedSuccessfully: true, Result: not null } ? staged : CheckForUpdates();
+                dialog.Report(lastProgress);
+                try
+                {
+                    var update = await check;
+                    if (update is not null && !wizard.IsDisposed)
+                        wizard.ShowUpdateReady(update.Version);
+                    if (!dialog.IsDisposed && dialog.Visible)
+                        dialog.Finish(update);
+                }
+                catch (Exception error) when (IsUpdateCheckFailure(error))
+                {
+                    if (!dialog.IsDisposed && dialog.Visible)
+                        dialog.Fail(error);
+                }
+            };
+            try
+            {
+                if (dialog.ShowDialog(wizard) == DialogResult.OK)
+                {
+                    restart = true;
+                    wizard.Close();
+                }
+            }
+            finally
+            {
+                openCheck = null;
+            }
+        });
         wizard.Shown += async (_, _) =>
         {
-            staged = Task.Run(() => updater.Stage(version, closing.Token));
-            if (await staged is { } update && !wizard.IsDisposed)
-                wizard.ShowUpdateReady(update.Version);
+            try
+            {
+                if (await CheckForUpdates() is { } update && !wizard.IsDisposed)
+                    wizard.ShowUpdateReady(update.Version);
+            }
+            catch (Exception error) when (IsUpdateCheckFailure(error)) { }
         };
         Application.Run(wizard);
 
@@ -92,6 +139,8 @@ internal static class Program
             var installer = new ProcessStartInfo(ready.Installer) { UseShellExecute = false };
             installer.ArgumentList.Add("--apply-update");
             installer.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (restart)
+                installer.ArgumentList.Add("--restart");
             Process.Start(installer)?.Dispose();
         }
         else
@@ -101,6 +150,62 @@ internal static class Program
                 Task.WhenAny(staged, Task.Delay(750)).GetAwaiter().GetResult();
         }
     }
+
+    private static bool IsUpdateCheckFailure(Exception error) =>
+        error is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or System.Text.Json.JsonException
+            or UnauthorizedAccessException or InvalidOperationException or InvalidDataException;
+
+    private static void ApplyUpdate(string executable, int parentId, bool restart)
+    {
+        var version = ReleaseUpdater.ReadVersion(executable);
+        using var icon = Icon.ExtractAssociatedIcon(executable);
+        using var dialog = new UpdateDialog(version, applying: true) { Icon = icon };
+        var step = "Waiting for the starter to close…";
+        var installed = false;
+        var finished = false;
+        dialog.FormClosing += (_, args) =>
+        {
+            if (!finished && args.CloseReason == CloseReason.UserClosing)
+                args.Cancel = true;
+        };
+        dialog.Shown += async (_, _) =>
+        {
+            dialog.Report(new($"Step 1 of 3 · {step}", 0));
+            try
+            {
+                if (!await Task.Run(() => WaitForExit(parentId)))
+                    throw new TimeoutException("The starter took too long to close. Open it and try the update again.");
+                if (!File.Exists(InstalledExecutable))
+                    throw new FileNotFoundException("The current starter installation could not be found.");
+                if (version > ReleaseUpdater.ReadVersion(InstalledExecutable))
+                {
+                    step = $"Installing version {version}…";
+                    dialog.Report(new($"Step 2 of 3 · {step}", 33));
+                    await Task.Run(() => ReplaceExecutable(executable));
+                    step = "Preparing project dependencies…";
+                    dialog.Report(new($"Step 3 of 3 · {step}", 66));
+                    var updates = new Progress<OperationProgress>(update =>
+                        dialog.Report(new($"Step 3 of 3 · {update.Message}", 66)));
+                    await InstallPreparation.PrepareQuietly(updates);
+                }
+                installed = true;
+            }
+            catch (Exception error)
+            {
+                FailureDialog.Show(dialog, new FailureReport("Install starter update", step, error));
+                Environment.ExitCode = 1;
+            }
+            finally
+            {
+                finished = true;
+                dialog.Close();
+            }
+        };
+        dialog.ShowDialog();
+        if (installed && restart)
+            Process.Start(new ProcessStartInfo(InstalledExecutable) { UseShellExecute = true })?.Dispose();
+    }
+
 
     private static bool WaitForExit(int parentId)
     {
