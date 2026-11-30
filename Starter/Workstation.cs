@@ -67,11 +67,13 @@ internal static partial class Workstation
         return InstancePattern().IsMatch(name) ? name.ToLowerInvariant() : null;
     }
 
-    internal static async Task<SavedInstance[]> ListInstances()
+    internal static async Task<SavedInstance[]> ListInstances(bool offline, CancellationToken cancellationToken)
     {
         if (!NodePresent)
             return [];
-        var result = await Sdk(["auth", "--list"]);
+        var result = await Sdk(["auth", "--list"], offline: offline, cancellationToken: cancellationToken);
+        if (offline && result.ExitCode != 0)
+            return [];
         if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
             throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.");
         var aliases = result.RequireSuccess("Loading the ServiceNow SDK and reading saved accounts");
@@ -87,7 +89,16 @@ internal static partial class Workstation
     {
         await EnsureTools(status, project: false);
         var host = $"https://{instance}{InstanceSuffix}";
-        var aliases = await ListInstances();
+        status.Report("Preparing the ServiceNow SDK. First-time setup may download dependencies.");
+        SavedInstance[] aliases;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
+        {
+            try { aliases = await ListInstances(offline: false, timeout.Token); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException("ServiceNow SDK setup timed out. Check your npm registry connection, then try again.");
+            }
+        }
         var saved = aliases.FirstOrDefault(match => match.Instance == instance &&
             (preferredAlias is null || match.Alias.Equals(preferredAlias, StringComparison.OrdinalIgnoreCase)));
         var alias = saved?.Alias ?? $"fluent-{instance}";
@@ -284,11 +295,14 @@ internal static partial class Workstation
         }
     }
 
-    private static Task<ToolProcess.Result> Sdk(string[] arguments, string? directory = null, bool interactive = false) =>
-        RunNpm(["exec", "--yes", "--prefer-online", $"--package=@servicenow/sdk@{SdkVersion}", "--", "now-sdk", .. arguments], directory, interactive);
+    private static Task<ToolProcess.Result> Sdk(string[] arguments, string? directory = null, bool interactive = false,
+        bool offline = false, CancellationToken cancellationToken = default) =>
+        RunNpm(["exec", "--yes", offline ? "--offline" : "--prefer-online", $"--package=@servicenow/sdk@{SdkVersion}", "--", "now-sdk", .. arguments],
+            directory, interactive, cancellationToken);
 
-    private static Task<ToolProcess.Result> RunNpm(string[] arguments, string? directory = null, bool interactive = false) =>
-        ToolProcess.Run(Node, [Npm, .. arguments], directory, ToolPath, interactive);
+    private static Task<ToolProcess.Result> RunNpm(string[] arguments, string? directory = null, bool interactive = false,
+        CancellationToken cancellationToken = default) =>
+        ToolProcess.Run(Node, [Npm, .. arguments], directory, ToolPath, interactive, cancellationToken);
 
     private static async Task RunGit(string[] arguments, string directory) =>
         (await ToolProcess.Run(Git!, arguments, directory, ToolPath)).RequireSuccess($"Git {arguments[0]}");

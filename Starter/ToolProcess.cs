@@ -19,8 +19,9 @@ internal static partial class ToolProcess
     }
 
     internal static async Task<Result> Run(string executable, IEnumerable<string> arguments,
-        string? directory = null, string? toolPath = null, bool interactive = false)
+        string? directory = null, string? toolPath = null, bool interactive = false, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -40,14 +41,19 @@ internal static partial class ToolProcess
             if (interactive)
                 SetConsoleTitle("ServiceNow Fluent Starter - Account setup");
             using var child = Process.Start(start) ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
+            using var cancellation = cancellationToken.Register(() =>
+            {
+                try { child.Kill(entireProcessTree: true); }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            });
             if (interactive)
             {
-                await child.WaitForExitAsync();
+                await child.WaitForExitAsync(cancellationToken);
                 return new Result(child.ExitCode, "", "");
             }
-            var output = child.StandardOutput.ReadToEndAsync();
-            var error = child.StandardError.ReadToEndAsync();
-            await child.WaitForExitAsync();
+            var output = child.StandardOutput.ReadToEndAsync(cancellationToken);
+            var error = child.StandardError.ReadToEndAsync(cancellationToken);
+            await child.WaitForExitAsync(cancellationToken);
             return new Result(child.ExitCode, await output, await error);
         }
         finally

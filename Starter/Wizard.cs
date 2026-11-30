@@ -32,7 +32,7 @@ internal sealed partial class Wizard : Form
     };
     private TableLayoutPanel instanceField = null!;
     private TableLayoutPanel instancePicker = null!;
-    private bool loadingInstances;
+    private CancellationTokenSource? instanceLookup;
     private Workstation.Connection? connection = Workstation.ReadConnection();
     private bool busy;
     private string priorPackage = "";
@@ -71,7 +71,13 @@ internal sealed partial class Wizard : Form
         Controls.Add(header);
         BuildAccounts();
         BuildProject();
-        FormClosing += (_, e) => { if (busy) e.Cancel = true; };
+        FormClosing += (_, e) =>
+        {
+            if (busy)
+                e.Cancel = true;
+            else
+                instanceLookup?.Cancel();
+        };
         Shown += (_, _) =>
         {
             if (connection is null)
@@ -113,7 +119,11 @@ internal sealed partial class Wizard : Form
         layout.Controls.Add(instancePicker);
         layout.Controls.Add(instanceField);
         layout.Controls.Add(Actions(next, back));
-        back.Click += (_, _) => ShowStep(false);
+        back.Click += (_, _) =>
+        {
+            instanceLookup?.Cancel();
+            ShowStep(false);
+        };
         instances.SelectedIndexChanged += (_, _) => UpdateInstanceChoice();
         instance.TextChanged += (_, _) => UpdateContinue();
         instance.Validated += (_, _) =>
@@ -127,6 +137,7 @@ internal sealed partial class Wizard : Form
             var name = selected?.Instance ?? Workstation.NormalizeInstance(instance.Text);
             if (name is null)
                 return;
+            instanceLookup?.Cancel();
             if (await Run(async () =>
             {
                 connection = await Workstation.Configure(name, selected?.Alias, new Progress<string>(UpdateStatus), ChooseCompanyKey);
@@ -197,53 +208,49 @@ internal sealed partial class Wizard : Form
 
     private async Task OpenConnections()
     {
-        if (loadingInstances)
-            return;
-        loadingInstances = true;
-        ShowStep(true);
+        instanceLookup?.Cancel();
+        using var lookup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        instanceLookup = lookup;
+        instances.Items.Clear();
         instancePicker.Hide();
         instanceField.Show();
-        ResizeToStep(accounts);
-        UpdateStatus("Looking for saved ServiceNow connections...");
+        ShowStep(true);
+        UpdateStatus("Enter the part before .service-now.com.");
         try
         {
-            var saved = await Workstation.ListInstances();
-            if (IsDisposed)
+            var saved = await Workstation.ListInstances(offline: true, lookup.Token);
+            if (lookup.IsCancellationRequested || IsDisposed || !accounts.Visible || busy || saved.Length == 0)
                 return;
-            instances.Items.Clear();
             instances.Items.AddRange(saved);
             instances.Items.Add("Add a new instance");
-            instancePicker.Visible = saved.Length > 0;
+            instancePicker.Show();
             var current = Array.FindIndex(saved, item => item.Instance == connection?.Instance && item.Alias == connection.Alias);
-            instances.SelectedIndex = current >= 0 ? current : 0;
-            UpdateStatus(saved.Length > 0 ? "Choose a saved connection or add another instance." : "Enter the part before .service-now.com.");
+            instances.SelectedIndex = instance.TextLength != 0 ? saved.Length : Math.Max(current, 0);
+            UpdateStatus("Choose a saved connection or add another instance.");
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (lookup.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
-            if (IsDisposed)
-                return;
-            instances.Items.Clear();
-            instancePicker.Hide();
-            UpdateStatus("Saved connections could not be loaded. Enter your instance to continue.");
+            // Manual entry stays available if the cached SDK cannot list saved connections.
         }
         finally
         {
-            loadingInstances = false;
-            if (!IsDisposed)
-                UpdateInstanceChoice();
+            if (ReferenceEquals(instanceLookup, lookup))
+                instanceLookup = null;
         }
     }
 
     private void UpdateInstanceChoice()
     {
-        if (loadingInstances || !accounts.Visible)
+        if (!accounts.Visible)
             return;
         instanceField.Visible = instances.SelectedItem is not Workstation.SavedInstance;
         UpdateContinue();
         ResizeToStep(accounts);
     }
 
-    private void UpdateContinue() => next.Enabled = !busy && !loadingInstances &&
+    private void UpdateContinue() => next.Enabled = !busy &&
         (instances.SelectedItem is Workstation.SavedInstance || Workstation.NormalizeInstance(instance.Text) is not null);
 
     private void ShowStep(bool setup)
