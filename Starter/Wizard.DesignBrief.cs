@@ -29,9 +29,10 @@ internal sealed partial class Wizard
         dialog.Controls.Add(host);
         var layout = BuildLayout(host, 6);
         layout.Padding = new Padding(16, 13, 16, 14);
+        const string promptLabel = "What should this app do? (optional)";
         layout.Controls.Add(new Label
         {
-            Text = "What should this app do?",
+            Text = promptLabel,
             Font = new Font(Font.FontFamily, 13, FontStyle.Bold),
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 6)
@@ -39,7 +40,7 @@ internal sealed partial class Wizard
         var prompt = new TextBox
         {
             Name = "DesignPrompt",
-            AccessibleName = "What should this app do? Required",
+            AccessibleName = promptLabel,
             Multiline = true,
             ScrollBars = ScrollBars.Vertical,
             AcceptsReturn = true,
@@ -72,13 +73,12 @@ internal sealed partial class Wizard
         layout.Controls.Add(components);
         layout.Controls.Add(new Label
         {
-            Text = "The brief stays out of Git and is sent to Codex in Plan mode.",
+            Text = "Design details go to Codex in Plan mode and stay out of Git.",
             AutoSize = true,
             Margin = new Padding(0, 4, 0, 8)
         });
-        var submit = Button("Create and plan", primary: true);
+        var submit = Button("Create project", primary: true);
         submit.DialogResult = DialogResult.OK;
-        submit.Enabled = !string.IsNullOrWhiteSpace(prompt.Text);
         var goBack = Button("Back");
         goBack.DialogResult = DialogResult.Cancel;
         var actions = Actions(submit, goBack);
@@ -86,7 +86,12 @@ internal sealed partial class Wizard
         layout.Controls.Add(actions);
         dialog.AcceptButton = submit;
         dialog.CancelButton = goBack;
-        prompt.TextChanged += (_, _) => submit.Enabled = !string.IsNullOrWhiteSpace(prompt.Text);
+        DesignBrief ReadBrief() => new(prompt.Text, choices.Where(choice => choice.Checked).Select(choice => choice.Text).ToArray());
+        void UpdateSubmit() => submit.Text = ReadBrief().HasContent ? "Create and plan" : "Create project";
+        prompt.TextChanged += (_, _) => UpdateSubmit();
+        foreach (var choice in choices)
+            choice.CheckedChanged += (_, _) => UpdateSubmit();
+        UpdateSubmit();
 
         void ResizeBrief()
         {
@@ -111,8 +116,8 @@ internal sealed partial class Wizard
             prompt.Focus();
         };
         var answer = dialog.ShowDialog(this);
-        designDraft = new DesignBrief(prompt.Text, choices.Where(choice => choice.Checked).Select(choice => choice.Text).ToArray());
-        return answer == DialogResult.OK && !string.IsNullOrWhiteSpace(designDraft.Prompt);
+        designDraft = ReadBrief();
+        return answer == DialogResult.OK;
     }
 
     private async Task<string> PlanProject(string folder)

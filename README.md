@@ -10,9 +10,9 @@ The wizard opens directly to connection setup if needed. Pick a configured Servi
 
 After setup, enter a display name and choose a parent folder. The wizard suggests a project folder and generates the ServiceNow scope from the selected connection and folder name. The scope is recorded in `now.config.json`. By default, the wizard creates a private GitHub repo named after the project. Choose **Private GitHub repo with a custom name** to override it, or **Local Git only** to skip GitHub entirely. The wizard prompts for GitHub sign-in only when publishing. Use a fresh project name for each app.
 
-Select **Continue to design** and describe what the app should do. Under **Choose components**, optionally select features the design should cover, such as a catalog item, record producer, or workspace. **Create and plan** creates the project and sends the brief to a read-only Codex conversation in Plan mode using your existing Codex sign-in. The wizard opens the conversation after Codex's first response.
+Select **Continue to design** to add an optional description or choose components, such as a catalog item, record producer, or workspace. If you supply either, **Create and plan** sends the brief to a read-only Codex conversation in Plan mode using your existing Codex sign-in. The wizard opens the conversation after Codex's first response. Leave both blank to **Create project** without starting a Codex session.
 
-Install and sign in to the Codex desktop app for automatic planning. The wizard saves `DESIGN-BRIEF.md` locally and excludes it from Git. If planning is cancelled or Codex is unavailable, open the project in Codex, select Plan mode, and ask it to use the brief.
+Install and sign in to the Codex desktop app for automatic planning. When you provide design details, the wizard saves `DESIGN-BRIEF.md` locally and excludes it from Git. If planning is cancelled or Codex is unavailable, open the project in Codex, select Plan mode, and ask it to use the brief.
 
 The installer prepares a local cache of the pinned project dependencies. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`.
 

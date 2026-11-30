@@ -275,9 +275,10 @@ internal sealed partial class Wizard : Form
                     parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff);
             }))
             {
-                var planning = await PlanProject(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
+                if (designDraft.HasContent)
+                    result += "\n\n" + await PlanProject(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
                 if (!IsDisposed)
-                    ShowCompletion(result + "\n\n" + planning);
+                    ShowCompletion(result);
             }
         };
     }
