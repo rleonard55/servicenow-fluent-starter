@@ -6,6 +6,21 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function activate(context) {
+    let preparingPlan = false;
+    const preparePlan = async () => {
+        if (preparingPlan || vscode.workspace.isTrusted === false)
+            return;
+        preparingPlan = true;
+        try {
+            await openPendingCodexChat();
+        } catch {
+            vscode.window.showInformationMessage('Open a new Codex chat, select Plan mode, and ask it to read DESIGN-BRIEF.md.');
+        } finally {
+            preparingPlan = false;
+        }
+    };
+    context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(preparePlan));
+    preparePlan();
     let running = false;
     context.subscriptions.push(vscode.commands.registerCommand('fluentStarter.newApp', async () => {
         if (running) {
@@ -55,6 +70,36 @@ function activate(context) {
             running = false;
         }
     }));
+}
+
+
+async function openPendingCodexChat() {
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        if (folder.uri.scheme !== 'file')
+            continue;
+
+        // The wizard writes this one-time marker in the generated workspace before opening it.
+        const marker = path.join(folder.uri.fsPath, '.git', 'fluent-starter-codex-plan');
+        try {
+            await fs.unlink(marker);
+        } catch (error) {
+            if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+                continue;
+            throw error;
+        }
+
+        const codex = vscode.extensions.getExtension('openai.chatgpt');
+        if (!codex) {
+            vscode.window.showInformationMessage('Install the Codex extension to plan in VS Code. Your design is saved in DESIGN-BRIEF.md.');
+            return;
+        }
+
+        await codex.activate();
+        await vscode.commands.executeCommand('chatgpt.openSidebar');
+        await vscode.commands.executeCommand('chatgpt.newChat');
+        vscode.window.showInformationMessage('In Codex, select Plan mode, then paste and send the planning prompt copied by the wizard.');
+        return;
+    }
 }
 
 async function readIfPresent(file) {

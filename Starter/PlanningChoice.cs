@@ -13,12 +13,12 @@ internal enum Planner
     ClaudeCode
 }
 
-internal sealed record PlanningChoice(Planner Planner, string Name, string? Executable = null)
+internal sealed record PlanningChoice(Planner Planner, string Name, string? Executable = null, bool CanOpenDesktop = false)
 {
     private const string Prompt = "Read " + DesignBrief.FileName + " in this project. " + DesignBrief.PlanningInstructions;
     private const string EditorPrompt = "/plan " + Prompt;
 
-    internal bool CanLaunch => Executable is not null;
+    internal bool CanLaunch => Executable is not null || CanOpenDesktop;
 
     public override string ToString() => Planner switch
     {
@@ -29,8 +29,9 @@ internal sealed record PlanningChoice(Planner Planner, string Name, string? Exec
 
     internal static IEnumerable<PlanningChoice> Available(IReadOnlyCollection<ProjectDestination> editors)
     {
-        if (CodexPlan.FindExecutable() is { } codex)
-            yield return new(Planner.Codex, "Codex", codex);
+        var codexDesktop = CodexDesktop.IsInstalled();
+        if (codexDesktop || editors.Contains(ProjectDestination.VsCode))
+            yield return new(Planner.Codex, "Codex", CanOpenDesktop: codexDesktop);
 
         var copilot = FindCli("copilot.exe");
         if (copilot is not null || editors.Contains(ProjectDestination.VsCode))
@@ -47,16 +48,22 @@ internal sealed record PlanningChoice(Planner Planner, string Name, string? Exec
         yield return new(Planner.SaveBrief, "Save brief only");
     }
 
-    internal string CopyEditorPrompt()
+    internal string OpenCodexDraft(string folder) => CanOpenDesktop && CodexDesktop.TryOpenDraft(folder, Prompt)
+        ? "Opened a Codex draft. Select Plan mode and send the draft to start planning."
+        : CopyEditorPrompt(nativeCodex: true);
+
+    internal string CopyEditorPrompt(bool nativeCodex = false)
     {
         try
         {
-            Clipboard.SetText(EditorPrompt);
-            return $"Copied a /plan prompt. Paste it into {Name} chat in this project.";
+            Clipboard.SetText(nativeCodex ? Prompt : EditorPrompt);
+            return nativeCodex ? "In a new Codex chat, select Plan mode, then paste and send the copied prompt."
+                : $"Copied a /plan prompt. Paste it into {Name} chat in this project.";
         }
         catch (ExternalException)
         {
-            return $"In {Name} chat, run /plan and ask it to read {DesignBrief.FileName}.";
+            return nativeCodex ? $"In Codex, select Plan mode and ask it to read {DesignBrief.FileName}."
+                : $"In {Name} chat, run /plan and ask it to read {DesignBrief.FileName}.";
         }
     }
 

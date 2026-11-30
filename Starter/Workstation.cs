@@ -425,7 +425,7 @@ internal static partial class Workstation
     };
 
     internal static string OpenProject(string project, string package, ProjectDestination destination,
-        EditorHandoff? editorHandoff, Action<string> report, string? previewFile = null, bool imported = false)
+        EditorHandoff? editorHandoff, Action<string> report, string? fileToOpen = null, bool imported = false)
     {
         var completed = imported ? "Imported" : "Created";
         try
@@ -434,13 +434,13 @@ internal static partial class Workstation
             {
                 report("Preparing to open the project in the current editor window…");
                 File.WriteAllText(editorHandoff.ResultFile, project);
-                if (previewFile is not null)
+                if (fileToOpen is not null)
                 {
                     var handoff = editorHandoff.ResultFile + ".preview";
                     var temporary = handoff + ".tmp";
-                    File.WriteAllText(temporary, JsonSerializer.Serialize(new { project, preview = previewFile }));
+                    File.WriteAllText(temporary, JsonSerializer.Serialize(new { project, preview = fileToOpen }));
                     File.Move(temporary, handoff, overwrite: true);
-                    return $"{completed} {package}. Follow the planning response in {DestinationName(destination)}.";
+                    return $"{completed} {package}. Opening the project in this {DestinationName(destination)} window.";
                 }
                 return $"{completed} {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
             }
@@ -458,8 +458,8 @@ internal static partial class Workstation
             report($"Opening the project in {editorName}…");
             var start = new System.Diagnostics.ProcessStartInfo(editor) { UseShellExecute = false };
             start.ArgumentList.Add(project);
-            if (previewFile is not null)
-                start.ArgumentList.Add(previewFile);
+            if (fileToOpen is not null)
+                start.ArgumentList.Add(fileToOpen);
             start.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             System.Diagnostics.Process.Start(start)?.Dispose();
             return $"{completed} {package} and opened it in {editorName}.";

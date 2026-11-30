@@ -289,7 +289,7 @@ internal sealed partial class Wizard : Form
             var projectName = package.Text;
             var folder = Path.GetFullPath(Path.Combine(parent.Text, projectName));
             var brief = selectedApp is null ? designDraft : new DesignBrief("", []);
-            var deferEditorOpen = destination == ProjectDestination.VsCode && brief.HasContent
+            var planInVsCode = destination == ProjectDestination.VsCode && brief.HasContent
                 && planningChoice.Planner == Planner.Codex;
             string result = "";
             if (await Run(selectedApp is null ? "Create Fluent project" : "Import ServiceNow app", async (progress, cancellationToken) =>
@@ -297,26 +297,25 @@ internal sealed partial class Wizard : Form
                 var scope = selectedApp?.App.Scope ?? MakeScope(connection.ScopePrefix, package.Text);
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, scope,
                     parent.Text, connection, RepositoryName, destination, brief, progress, cancellationToken, editorHandoff,
-                    deferEditorOpen, selectedApp?.App, selectedApp?.ConvertMetadata == true);
+                    planInVsCode, selectedApp?.App, selectedApp?.ConvertMetadata == true);
             }))
             {
                 preferences = new(parent.Text, SelectedRepositoryMode, destination,
                     brief.HasContent ? planningChoice.Planner : preferences.Planning);
                 var preferencesSaved = preferences.TrySave();
-                CodexPlanPreview? preview = null;
-                if (deferEditorOpen)
+                string? designResult = null;
+                if (planInVsCode)
                 {
-                    var livePlan = new CodexPlanPreview(folder);
-                    if (await Run("Open the plan preview in VS Code", async (progress, token) =>
+                    designResult = planningChoice.CopyEditorPrompt(nativeCodex: true);
+                    await Run("Open the design brief in VS Code", async (progress, token) =>
                     {
-                        await livePlan.Publish("Connecting to Codex…", token);
+                        await File.WriteAllTextAsync(Path.Combine(folder, ".git", DesignBrief.VsCodeHandoffFileName), "", token);
                         result = Workstation.OpenProject(folder, projectName, destination, editorHandoff,
-                            status => progress.Report(new(1, 1, status)), livePlan.FilePath);
-                    }))
-                        preview = livePlan;
+                            status => progress.Report(new(1, 1, status)), Path.Combine(folder, DesignBrief.FileName));
+                    });
                 }
-                var designResult = brief.HasContent && !closeAfterCancellation
-                    ? await FinishDesign(folder, destination, preview) : null;
+                else if (brief.HasContent && !closeAfterCancellation)
+                    designResult = await FinishDesign(folder);
                 if (IsDisposed)
                     return;
                 if (designResult is not null)

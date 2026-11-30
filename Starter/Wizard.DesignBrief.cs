@@ -98,6 +98,13 @@ internal sealed partial class Wizard
             var selected = (PlanningChoice)planner.SelectedItem!;
             var hasBrief = ReadBrief().HasContent;
             planner.Enabled = hasBrief;
+            if (hasBrief && selected.Planner == Planner.Codex &&
+                (OpenDestination == ProjectDestination.VsCode || selected.CanOpenDesktop))
+            {
+                hint.Text = "Start planning in Codex after setup. The brief stays out of Git.";
+                submit.Text = publishToGitHub ? "Publish and open Codex" : "Create and open Codex";
+                return;
+            }
             hint.Text = hasBrief && selected.CanLaunch ? $"Plan with {selected.Name}. The brief stays out of Git."
                 : "The brief stays out of Git.";
             submit.Text = (hasBrief, selected.CanLaunch, selected.Planner == Planner.SaveBrief, publishToGitHub) switch
@@ -145,14 +152,14 @@ internal sealed partial class Wizard
         return answer == DialogResult.OK;
     }
 
-    private async Task<string> FinishDesign(string folder, ProjectDestination destination, CodexPlanPreview? preview)
+    private async Task<string> FinishDesign(string folder)
     {
         if (planningChoice.Planner == Planner.SaveBrief)
             return "Saved the design brief locally.";
+        if (planningChoice.Planner == Planner.Codex)
+            return planningChoice.OpenCodexDraft(folder);
         if (!planningChoice.CanLaunch)
             return planningChoice.CopyEditorPrompt();
-        if (planningChoice.Planner == Planner.Codex)
-            return await PlanProjectInCodex(planningChoice.Executable!, folder, destination, preview);
 
         var launched = await Run($"Start planning in {planningChoice.Name}", async (progress, token) =>
         {
@@ -161,32 +168,5 @@ internal sealed partial class Wizard
         }, cancelLabel: "Cancel planning");
         return launched ? $"Started a {planningChoice.Name} planning session."
             : $"Saved the design brief locally. In {planningChoice.Name}, run /plan and ask it to read {DesignBrief.FileName}.";
-    }
-
-    private async Task<string> PlanProjectInCodex(string executable, string folder, ProjectDestination destination, CodexPlanPreview? preview)
-    {
-        const string recovery = "Open the project in Codex, select Plan mode, and ask it to use " + DesignBrief.FileName + ".";
-        Guid thread = default;
-        var planned = await Run("Start Codex planning", async (progress, token) =>
-        {
-            try
-            {
-                thread = await CodexPlan.Start(executable, folder, progress, token, preview);
-            }
-            finally
-            {
-                if (preview is not null)
-                {
-                    var status = thread != Guid.Empty ? "Planning finished. Continue in Codex chat history."
-                        : token.IsCancellationRequested ? "Planning cancelled." : "Planning stopped. Check the wizard for details.";
-                    try { await preview.Publish(status); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                }
-            }
-        }, cancelLabel: "Cancel planning");
-
-        if (!planned)
-            return "The design brief is saved locally. " + recovery;
-        return CodexPlan.Handoff(thread, destination);
     }
 }
