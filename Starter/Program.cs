@@ -48,7 +48,10 @@ internal static class Program
 
     private static void RunWizard(string executable)
     {
+        using var icon = Icon.ExtractAssociatedIcon(executable);
         using var wizard = new Wizard();
+        if (icon is not null)
+            wizard.Icon = icon;
         if (!string.Equals(executable, InstalledExecutable, StringComparison.OrdinalIgnoreCase))
         {
             Application.Run(wizard);
@@ -123,6 +126,7 @@ internal static class Program
         {
             shortcut.TargetPath = InstalledExecutable;
             shortcut.Arguments = "";
+            shortcut.IconLocation = InstalledExecutable + ",0";
             shortcut.WorkingDirectory = InstallDirectory;
             shortcut.Description = "Connect accounts and create ServiceNow Fluent projects";
             shortcut.Save();

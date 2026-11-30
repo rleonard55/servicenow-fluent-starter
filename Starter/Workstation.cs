@@ -25,6 +25,8 @@ internal static partial class Workstation
     private static readonly string NodeDirectory = Path.Combine(Tools, $"node-v{NodeVersion}-win-x64");
     private static readonly string Node = Path.Combine(NodeDirectory, "node.exe");
     private static readonly string Npm = Path.Combine(NodeDirectory, "node_modules", "npm", "bin", "npm-cli.js");
+    private static readonly string SdkDirectory = Path.Combine(Tools, $"sdk-{SdkVersion}");
+    private static readonly string SdkEntry = SdkEntryIn(SdkDirectory);
     private static readonly string MinGit = Path.Combine(Tools, "MinGit-2.56.1");
     private static readonly string GitHubDirectory = Path.Combine(Tools, "gh_2.106.0_windows_amd64");
     private static readonly string UserCode = Path.Combine(LocalData, "Programs", "Microsoft VS Code", "Code.exe");
@@ -67,16 +69,12 @@ internal static partial class Workstation
         return InstancePattern().IsMatch(name) ? name.ToLowerInvariant() : null;
     }
 
-    internal static async Task<SavedInstance[]> ListInstances(bool offline, CancellationToken cancellationToken)
+    internal static async Task<SavedInstance[]> ListInstances(CancellationToken cancellationToken)
     {
-        if (!NodePresent)
+        if (!NodePresent || !File.Exists(SdkEntry))
             return [];
-        var result = await Sdk(["auth", "--list"], offline: offline, cancellationToken: cancellationToken);
-        if (offline && result.ExitCode != 0)
-            return [];
-        if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
-            throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.");
-        var aliases = result.RequireSuccess("Loading the ServiceNow SDK and reading saved accounts");
+        var result = await Sdk(["auth", "--list"], cancellationToken: cancellationToken);
+        var aliases = result.RequireSuccess("Reading saved ServiceNow accounts");
         return AliasListing().Matches(aliases)
             .Select(match => (Instance: NormalizeInstance(match.Groups["host"].Value), Alias: match.Groups["alias"].Value))
             .Where(match => match.Instance is not null)
@@ -88,15 +86,16 @@ internal static partial class Workstation
         Func<string[], Task<string?>> chooseKey)
     {
         await EnsureTools(status, project: false);
+        await EnsureSdk(status);
         var host = $"https://{instance}{InstanceSuffix}";
-        status.Report("Preparing the ServiceNow SDK. First-time setup may download dependencies.");
+        status.Report("Reading saved ServiceNow accounts...");
         SavedInstance[] aliases;
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
         {
-            try { aliases = await ListInstances(offline: false, timeout.Token); }
+            try { aliases = await ListInstances(timeout.Token); }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
-                throw new TimeoutException("ServiceNow SDK setup timed out. Check your npm registry connection, then try again.");
+                throw new TimeoutException("Reading the saved ServiceNow accounts timed out. Try again.");
             }
         }
         var saved = aliases.FirstOrDefault(match => match.Instance == instance &&
@@ -137,6 +136,7 @@ internal static partial class Workstation
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
         await EnsureTools(status, project: true, github: repoName is not null);
+        await EnsureSdk(status);
         var account = repoName is null ? null : await ConnectGitHub(status);
         var repository = account is not null ? $"{account.Login}/{repoName}" : null;
         if (repository is not null)
@@ -295,10 +295,55 @@ internal static partial class Workstation
         }
     }
 
+    private static async Task EnsureSdk(IProgress<string> status)
+    {
+        if (File.Exists(SdkEntry))
+            return;
+
+        status.Report($"Installing ServiceNow SDK {SdkVersion}. This may take a minute on first use.");
+        var staging = Path.Combine(Tools, $".sdk-install-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        try
+        {
+            var manifest = new
+            {
+                name = "fluent-starter-toolchain",
+                @private = true,
+                dependencies = new Dictionary<string, string> { ["@servicenow/sdk"] = SdkVersion }
+            };
+            await File.WriteAllTextAsync(Path.Combine(staging, "package.json"), JsonSerializer.Serialize(manifest), timeout.Token);
+            var result = await RunNpm(["install", "--prefer-online", "--no-fund"], staging, cancellationToken: timeout.Token);
+            if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
+                throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.");
+            result.RequireSuccess("Installing the ServiceNow SDK");
+            (await ToolProcess.Run(Node, [SdkEntryIn(staging), "--version"], staging, ToolPath, cancellationToken: timeout.Token))
+                .RequireSuccess("Verifying the installed ServiceNow SDK");
+
+            try { Directory.Move(staging, SdkDirectory); }
+            catch (IOException) when (File.Exists(SdkEntry)) { } // Another wizard finished setup first.
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException("ServiceNow SDK installation timed out. Check your npm registry connection, then try again.");
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+            {
+                try { Directory.Delete(staging, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    private static string SdkEntryIn(string folder) =>
+        Path.Combine(folder, "node_modules", "@servicenow", "sdk", "bin", "index.js");
+
     private static Task<ToolProcess.Result> Sdk(string[] arguments, string? directory = null, bool interactive = false,
-        bool offline = false, CancellationToken cancellationToken = default) =>
-        RunNpm(["exec", "--yes", offline ? "--offline" : "--prefer-online", $"--package=@servicenow/sdk@{SdkVersion}", "--", "now-sdk", .. arguments],
-            directory, interactive, cancellationToken);
+        CancellationToken cancellationToken = default) =>
+        ToolProcess.Run(Node, [SdkEntry, .. arguments], directory, ToolPath, interactive, cancellationToken);
 
     private static Task<ToolProcess.Result> RunNpm(string[] arguments, string? directory = null, bool interactive = false,
         CancellationToken cancellationToken = default) =>

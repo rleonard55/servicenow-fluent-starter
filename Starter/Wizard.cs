@@ -218,7 +218,7 @@ internal sealed partial class Wizard : Form
         UpdateStatus("Enter the part before .service-now.com.");
         try
         {
-            var saved = await Workstation.ListInstances(offline: true, lookup.Token);
+            var saved = await Workstation.ListInstances(lookup.Token);
             if (lookup.IsCancellationRequested || IsDisposed || !accounts.Visible || busy || saved.Length == 0)
                 return;
             instances.Items.AddRange(saved);
