@@ -1,0 +1,71 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace ServiceNowFluent;
+
+internal static partial class ToolProcess
+{
+    internal record Result(int ExitCode, string Output, string Error)
+    {
+        internal string RequireSuccess(string operation)
+        {
+            if (ExitCode != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(Error) ? Output.Trim() : Error.Trim();
+                throw new InvalidOperationException(detail.Length == 0 ? operation + " failed." : operation + " failed.\n" + detail);
+            }
+            return Output.Trim();
+        }
+    }
+
+    internal static async Task<Result> Run(string executable, IEnumerable<string> arguments,
+        string? directory = null, string? toolPath = null, bool interactive = false)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = !interactive,
+            RedirectStandardOutput = !interactive,
+            RedirectStandardError = !interactive,
+            WorkingDirectory = directory ?? Workstation.Tools
+        };
+        if (toolPath is not null)
+            start.Environment["PATH"] = toolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+
+        var ownsConsole = interactive && AllocConsole();
+        try
+        {
+            if (interactive)
+                SetConsoleTitle("ServiceNow Fluent Starter - Account setup");
+            using var child = Process.Start(start) ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
+            if (interactive)
+            {
+                await child.WaitForExitAsync();
+                return new Result(child.ExitCode, "", "");
+            }
+            var output = child.StandardOutput.ReadToEndAsync();
+            var error = child.StandardError.ReadToEndAsync();
+            await child.WaitForExitAsync();
+            return new Result(child.ExitCode, await output, await error);
+        }
+        finally
+        {
+            if (ownsConsole)
+                FreeConsole();
+        }
+    }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllocConsole();
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FreeConsole();
+
+    [LibraryImport("kernel32.dll", EntryPoint = "SetConsoleTitleW", StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetConsoleTitle(string title);
+}

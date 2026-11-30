@@ -1,0 +1,21 @@
+# ServiceNow Fluent starter
+
+On Windows x64, download `Install-ServiceNowFluent.exe` from this repository's Releases page and double-click it. The self-contained C# installer adds **ServiceNow Fluent Starter** to the Start menu for the current user. If your Git commit identity is missing, new repos use your GitHub username and GitHub-provided no-reply address as defaults.
+
+Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow App** in the source workspace. The wizard opens directly to connection setup if needed. Pick a configured ServiceNow connection or enter a new instance name or URL. The wizard signs in if needed and reads the company's scope prefix. Use **Change instance** to switch connections later.
+
+After setup, enter a display name and choose a parent folder. The wizard suggests a project folder and generates the ServiceNow scope from the selected connection and folder name. The scope is recorded in `now.config.json`. By default, the wizard creates a private GitHub repo named after the project. Choose **Private GitHub repo with a custom name** to override it, or **Local Git only** to skip GitHub entirely. The wizard prompts for GitHub sign-in only when publishing. Use a fresh project name for each app.
+
+If publishing fails, the local project remains in place. Check the named GitHub repo and `git remote -v` before retrying. If `origin` points to the new private repo, run `git push -u origin main` from the project folder.
+
+The build runs locally. To deploy, run `npm run deploy:dev` from the generated project in VS Code. The editor launched by the wizard receives the starter's tool paths. The deploy command uses the local ServiceNow authentication alias selected during setup.
+
+## Build the installer
+
+With the .NET 10 SDK on Windows, run:
+
+```text
+dotnet publish Starter/ServiceNowFluent.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist
+```
+
+Distribute `dist/Install-ServiceNowFluent.exe`. The installer includes the .NET runtime. The app calls the official ServiceNow SDK, Git, GitHub CLI, and npm for their respective operations.

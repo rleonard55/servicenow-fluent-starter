@@ -1,0 +1,443 @@
+using System.Drawing.Drawing2D;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ServiceNowFluent;
+
+internal sealed partial class Wizard : Form
+{
+    private static bool Dark => Application.IsDarkModeEnabled;
+    private static Color Accent => SystemInformation.HighContrast ? SystemColors.Highlight
+        : Dark ? Color.FromArgb(136, 217, 187) : Color.FromArgb(25, 109, 83);
+    private readonly Panel accounts = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private readonly Panel project = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private readonly TextBox instance = new();
+    private readonly ComboBox instances = Choices();
+    private readonly TextBox appName = new();
+    private readonly TextBox package = new();
+    private readonly TextBox parent = new();
+    private readonly ComboBox publishing = Choices();
+    private readonly TextBox repo = new();
+    private readonly Label status = new() { Height = 48, Dock = DockStyle.Bottom, Padding = new Padding(16, 3, 16, 4), AutoEllipsis = true };
+    private readonly Button next = Button("Continue", primary: true);
+    private readonly Button back = Button("Back");
+    private readonly Button create = Button("Create app", primary: true);
+    private readonly ProgressBar progress = new() { Height = 4, Dock = DockStyle.Bottom, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 0 };
+    private readonly Panel header = new() { Dock = DockStyle.Top, Height = 59, Padding = new Padding(12, 8, 12, 4) };
+    private TableLayoutPanel instanceField = null!;
+    private TableLayoutPanel instancePicker = null!;
+    private bool loadingInstances;
+    private Workstation.Connection? connection = Workstation.ReadConnection();
+    private bool busy;
+    private string priorPackage = "";
+
+    internal Wizard()
+    {
+        Text = "ServiceNow Fluent Starter";
+        ClientSize = new Size(530, 390);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = new Font("Segoe UI", 10);
+        var banner = new Panel { Dock = DockStyle.Fill };
+        if (!SystemInformation.HighContrast)
+        {
+            banner.BackColor = Dark ? Color.FromArgb(27, 47, 41) : Color.FromArgb(231, 243, 237);
+            RoundCorners(banner, 13);
+        }
+        banner.Controls.Add(new Label
+        {
+            Text = "ServiceNow Fluent",
+            Font = new Font(Font.FontFamily, 16, FontStyle.Bold),
+            ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Accent,
+            AutoSize = true,
+            Location = new Point(10, 7)
+        });
+        header.Controls.Add(banner);
+        var body = new Panel { Dock = DockStyle.Fill };
+        body.Controls.Add(project);
+        body.Controls.Add(accounts);
+        Controls.Add(body);
+        Controls.Add(status);
+        Controls.Add(progress);
+        Controls.Add(header);
+        BuildAccounts();
+        BuildProject();
+        FormClosing += (_, e) => { if (busy) e.Cancel = true; };
+        Shown += (_, _) =>
+        {
+            if (connection is null)
+                _ = OpenConnections();
+            else
+                ShowStep(false);
+            CenterToScreen();
+        };
+    }
+
+    private void BuildAccounts()
+    {
+        var layout = BuildLayout(accounts, 5);
+        var heading = new Label { Text = "Choose a ServiceNow instance", Font = new Font(Font.FontFamily, 13, FontStyle.Bold), AutoSize = true };
+        layout.Controls.Add(heading);
+        layout.Controls.Add(new Label
+        {
+            Text = "The wizard reads the scope prefix from the instance you choose.",
+            AutoSize = true,
+            MaximumSize = new Size(480, 0),
+            Margin = new Padding(3, 0, 3, 7)
+        });
+        instancePicker = Field("Configured connections", instances);
+        instanceField = Field("ServiceNow instance name or URL", instance);
+        layout.Controls.Add(instancePicker);
+        layout.Controls.Add(instanceField);
+        layout.Controls.Add(Actions(next, back));
+        back.Click += (_, _) => ShowStep(false);
+        instances.SelectedIndexChanged += (_, _) => UpdateInstanceChoice();
+        instance.TextChanged += (_, _) => UpdateContinue();
+        next.Click += async (_, _) =>
+        {
+            var selected = instances.SelectedItem as Workstation.SavedInstance;
+            var name = selected?.Instance ?? Workstation.NormalizeInstance(instance.Text);
+            if (name is null)
+                return;
+            if (await Run(async () =>
+            {
+                connection = await Workstation.Configure(name, selected?.Alias, new Progress<string>(UpdateStatus), ChooseCompanyKey);
+            }))
+                ShowStep(false);
+        };
+    }
+
+    private void BuildProject()
+    {
+        var layout = BuildLayout(project, 7);
+        var summary = new Label { Name = "ConnectionSummary", AutoSize = true,
+            ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Accent };
+        layout.Controls.Add(summary);
+        project.VisibleChanged += (_, _) => summary.Text = connection is null ? "" : $"{connection.Instance}.service-now.com ({connection.Alias})";
+        layout.Controls.Add(Field("App name", appName));
+        layout.Controls.Add(Field("Project folder name", package));
+        parent.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var browse = Button("Browse");
+        browse.Click += (_, _) =>
+        {
+            using var picker = new FolderBrowserDialog { SelectedPath = parent.Text };
+            if (picker.ShowDialog(this) == DialogResult.OK)
+                parent.Text = picker.SelectedPath;
+        };
+        layout.Controls.Add(Field("Parent folder", parent, browse));
+        publishing.Items.AddRange(["Private GitHub repo using project name", "Private GitHub repo with a custom name", "Local Git only"]);
+        publishing.SelectedIndex = 0;
+        layout.Controls.Add(Field("Repository", publishing));
+        var customRepo = Field("Custom GitHub repo name", repo);
+        customRepo.Hide();
+        layout.Controls.Add(customRepo);
+        publishing.SelectedIndexChanged += (_, _) =>
+        {
+            customRepo.Visible = publishing.SelectedIndex == 1;
+            if (customRepo.Visible && repo.TextLength == 0)
+                repo.Text = package.Text;
+            ValidateProject();
+            ResizeToStep(project);
+            if (customRepo.Visible)
+                repo.Focus();
+        };
+        var settings = Button("Change instance");
+        settings.Click += async (_, _) => await OpenConnections();
+        layout.Controls.Add(Actions(create, settings));
+        foreach (var input in new[] { appName, package, parent, repo })
+            input.TextChanged += (_, _) => ValidateProject();
+        appName.TextChanged += (_, _) => SuggestNames();
+        create.Click += async (_, _) =>
+        {
+            if (!ValidateProject() || connection is null)
+                return;
+            await Run(async () =>
+            {
+                await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text), parent.Text, connection, RepositoryName,
+                    new Progress<string>(UpdateStatus));
+                UpdateStatus($"Created {package.Text} and opened it in VS Code.");
+            });
+        };
+    }
+
+    private string? RepositoryName => publishing.SelectedIndex switch
+    {
+        1 => repo.Text.Trim(),
+        2 => null,
+        _ => package.Text
+    };
+
+    private async Task OpenConnections()
+    {
+        if (loadingInstances)
+            return;
+        loadingInstances = true;
+        ShowStep(true);
+        instancePicker.Hide();
+        instanceField.Show();
+        ResizeToStep(accounts);
+        UpdateStatus("Looking for saved ServiceNow connections...");
+        try
+        {
+            var saved = await Workstation.ListInstances();
+            if (IsDisposed)
+                return;
+            instances.Items.Clear();
+            instances.Items.AddRange(saved);
+            instances.Items.Add("Add a new instance");
+            instancePicker.Visible = saved.Length > 0;
+            var current = Array.FindIndex(saved, item => item.Instance == connection?.Instance && item.Alias == connection.Alias);
+            instances.SelectedIndex = current >= 0 ? current : 0;
+            UpdateStatus(saved.Length > 0 ? "Choose a saved connection or add another instance." : "Enter your ServiceNow instance name or URL.");
+        }
+        catch (Exception)
+        {
+            if (IsDisposed)
+                return;
+            instances.Items.Clear();
+            instancePicker.Hide();
+            UpdateStatus("Saved connections could not be loaded. Enter your instance to continue.");
+        }
+        finally
+        {
+            loadingInstances = false;
+            if (!IsDisposed)
+                UpdateInstanceChoice();
+        }
+    }
+
+    private void UpdateInstanceChoice()
+    {
+        if (loadingInstances || !accounts.Visible)
+            return;
+        instanceField.Visible = instances.SelectedItem is not Workstation.SavedInstance;
+        UpdateContinue();
+        ResizeToStep(accounts);
+    }
+
+    private void UpdateContinue() => next.Enabled = !busy && !loadingInstances &&
+        (instances.SelectedItem is Workstation.SavedInstance || Workstation.NormalizeInstance(instance.Text) is not null);
+
+    private void ShowStep(bool setup)
+    {
+        accounts.Visible = setup;
+        project.Visible = !setup;
+        if (setup)
+        {
+            back.Visible = connection is not null;
+            UpdateContinue();
+            AcceptButton = next;
+            instance.Focus();
+        }
+        else
+        {
+            AcceptButton = create;
+            SuggestNames();
+            ValidateProject();
+            appName.Focus();
+        }
+        ResizeToStep(setup ? accounts : project);
+    }
+
+    private void ResizeToStep(Panel step)
+    {
+        if (Disposing || IsDisposed || !step.Visible)
+            return;
+        var layout = (TableLayoutPanel)step.Controls[0];
+        layout.PerformLayout();
+        var contentHeight = layout.Controls.Cast<Control>().Where(control => control.Visible)
+            .Select(control => control.Bottom).DefaultIfEmpty().Max() + layout.Padding.Bottom;
+        var chromeHeight = Height - ClientSize.Height;
+        var availableHeight = Screen.FromControl(this).WorkingArea.Height - chromeHeight;
+        ClientSize = new Size(ClientSize.Width, Math.Min(availableHeight, header.Height + contentHeight + status.Height + progress.Height));
+    }
+
+    private void SuggestNames()
+    {
+        var slug = Separators().Replace(appName.Text.ToLowerInvariant(), "-").Trim('-');
+        if (slug.Length > 0 && char.IsAsciiDigit(slug[0]))
+            slug = "app-" + slug;
+        if (package.Text == priorPackage)
+            package.Text = slug;
+        priorPackage = slug;
+    }
+
+    private static string MakeScope(string prefix, string packageName)
+    {
+        var suffix = packageName.Replace('-', '_');
+        var available = 18 - prefix.Length;
+        if (suffix.Length <= available)
+            return prefix + suffix;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(packageName)));
+        var hashLength = Math.Min(4, available);
+        return prefix + suffix[..(available - hashLength)] + hash[..hashLength];
+    }
+
+    private bool ValidateProject(bool updateStatus = true)
+    {
+        if (busy || !project.Visible)
+            return false;
+        var error = connection is null ? "Connect your accounts to continue."
+            : string.IsNullOrWhiteSpace(appName.Text) ? "Enter an app name to suggest a project folder name."
+            : FolderError(package.Text) is string folderError ? folderError
+            : RepositoryName is string repository && RepoError(repository) is string repoError ? repoError
+            : !Directory.Exists(parent.Text) ? "Choose an existing parent folder."
+            : Path.Exists(Path.Combine(parent.Text, package.Text)) ? "A project with this name already exists in that folder."
+            : null;
+        create.Enabled = error is null;
+        if (updateStatus)
+            UpdateStatus(error ?? $"Project folder: {Path.Combine(parent.Text, package.Text)}\n" +
+                (RepositoryName is string name ? $"Private GitHub repo: {name}" : "Repository: local Git only"));
+        return error is null;
+    }
+
+    private static string? FolderError(string name) => !PackagePattern().IsMatch(name)
+        ? "Use 1–214 lowercase letters, digits, or hyphens, starting with a letter."
+        : ReservedWindowsName().IsMatch(name) ? $"Windows reserves the folder name “{name}”. Choose another name." : null;
+
+    private static string? RepoError(string name) => !RepoPattern().IsMatch(name)
+        ? "Use up to 100 letters, digits, hyphens, underscores, or periods in the GitHub repo name."
+        : name.EndsWith(".git", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".wiki", StringComparison.OrdinalIgnoreCase)
+            ? "Choose a GitHub repo name without a .git or .wiki suffix." : null;
+
+    private async Task<bool> Run(Func<Task> operation)
+    {
+        if (busy)
+            return false;
+        busy = true;
+        accounts.Enabled = project.Enabled = false;
+        progress.MarqueeAnimationSpeed = 30;
+        try
+        {
+            await operation();
+            return true;
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            UpdateStatus("Could not complete this step. Review the error and try again.");
+            return false;
+        }
+        finally
+        {
+            busy = false;
+            accounts.Enabled = project.Enabled = true;
+            progress.MarqueeAnimationSpeed = 0;
+            UpdateContinue();
+            if (project.Visible)
+                ValidateProject(updateStatus: false);
+        }
+    }
+
+    private Task<string?> ChooseCompanyKey(string[] keys)
+    {
+        using var dialog = new Form
+        {
+            Text = "ServiceNow company key", ClientSize = new Size(410, 122), Font = Font,
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false, MaximizeBox = false
+        };
+        var field = new ComboBox
+        {
+            DropDownStyle = keys.Length == 0 ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
+            Location = new Point(16, 38), Width = 374
+        };
+        field.Items.AddRange(keys);
+        if (keys.Length > 0)
+            field.SelectedIndex = 0;
+        dialog.Controls.Add(new Label { Text = keys.Length == 0 ? "Enter the company key provided by your ServiceNow admin." : "Choose the company key for new application scopes.", Location = new Point(16, 12), AutoSize = true });
+        dialog.Controls.Add(field);
+        var confirm = Button("Continue", primary: true);
+        confirm.Location = new Point(296, 74);
+        confirm.DialogResult = DialogResult.OK;
+        dialog.Controls.Add(confirm);
+        dialog.AcceptButton = confirm;
+        return Task.FromResult(dialog.ShowDialog(this) == DialogResult.OK ? field.Text.Trim() : null);
+    }
+
+    private void UpdateStatus(string message) => status.Text = message;
+
+    private static TableLayoutPanel BuildLayout(Panel host, int rows)
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(16, 7, 16, 2), ColumnCount = 1, RowCount = rows };
+        for (var row = 0; row < rows; row++)
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.Controls.Add(layout);
+        return layout;
+    }
+
+    private static TableLayoutPanel Field(string label, Control input, Button? accessory = null)
+    {
+        input.AccessibleName = label;
+        input.Dock = DockStyle.Fill;
+        input.Margin = new Padding(0, 1, 0, 4);
+        var field = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
+        field.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        field.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        field.Controls.Add(new Label { Text = label, AutoSize = true, Margin = Padding.Empty }, 0, 0);
+        field.Controls.Add(input, 0, 1);
+        if (accessory is not null && input is TextBox textBox)
+        {
+            textBox.AutoSize = false;
+            accessory.AutoSize = false;
+            accessory.Size = accessory.MinimumSize;
+            textBox.Height = accessory.Height;
+            textBox.Dock = DockStyle.None;
+            textBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            textBox.Margin = new Padding(0, 2, 0, 4);
+            accessory.Margin = new Padding(6, 2, 0, 4);
+            field.Controls.Add(accessory, 1, 1);
+        }
+        return field;
+    }
+
+    private static ComboBox Choices() => new() { DropDownStyle = ComboBoxStyle.DropDownList };
+
+    private static FlowLayoutPanel Actions(params Button[] buttons)
+    {
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 35, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
+        actions.Controls.AddRange(buttons);
+        return actions;
+    }
+
+    private static Button Button(string text, bool primary = false)
+    {
+        var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(86, 28), Cursor = Cursors.Hand };
+        if (!SystemInformation.HighContrast)
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.BackColor = primary ? Accent : Dark ? Color.FromArgb(47, 53, 51) : Color.FromArgb(233, 239, 235);
+            button.ForeColor = primary ? Dark ? Color.FromArgb(18, 39, 31) : Color.White : Dark ? Color.WhiteSmoke : Color.FromArgb(31, 54, 44);
+            RoundCorners(button, 8);
+        }
+        return button;
+    }
+
+    private static void RoundCorners(Control control, int radius)
+    {
+        control.SizeChanged += (_, _) =>
+        {
+            var diameter = Math.Min(radius * 2, Math.Min(control.Width, control.Height));
+            if (diameter < 2)
+                return;
+            using var path = new GraphicsPath();
+            path.AddRoundedRectangle(control.ClientRectangle, new Size(diameter / 2, diameter / 2));
+            using var old = control.Region;
+            control.Region = new Region(path);
+        };
+    }
+
+    [GeneratedRegex("[^a-z0-9]+")]
+    private static partial Regex Separators();
+    [GeneratedRegex(@"\A[a-z][a-z0-9-]{0,213}\z")]
+    private static partial Regex PackagePattern();
+    [GeneratedRegex(@"\A(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\z")]
+    private static partial Regex ReservedWindowsName();
+    [GeneratedRegex(@"\A(?!\.{1,2}\z)[a-zA-Z0-9._-]{1,100}\z")]
+    private static partial Regex RepoPattern();
+}
