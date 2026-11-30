@@ -28,6 +28,7 @@ internal sealed partial class Wizard : Form
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Continue to design", primary: true);
+    private readonly Button import = Button("Open existing app…");
     private readonly TableLayoutPanel footer = new()
     {
         Dock = DockStyle.Bottom, Visible = false, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
@@ -225,7 +226,12 @@ internal sealed partial class Wizard : Form
             currentInstance.Text = connection is null ? "" : $"{connection.Instance}{Workstation.InstanceSuffix} ({connection.Alias})";
             currentInstance.Visible = connection is not null;
         };
-        currentInstance.LinkClicked += async (_, _) => await OpenConnections();
+        currentInstance.LinkClicked += async (_, _) =>
+        {
+            if (importSelection is not null)
+                SelectImport(null);
+            await OpenConnections();
+        };
         layout.Controls.Add(Field("App name", appName));
         layout.Controls.Add(Field("Project folder name", package));
         parent.Text = Directory.Exists(preferences.ParentFolder)
@@ -262,29 +268,40 @@ internal sealed partial class Wizard : Form
             Workstation.DestinationName(destination) + (destination == editorHandoff?.Editor ? " (this window)" : ""))).ToArray());
         openAfterCreation.SelectedItem = openAfterCreation.Items.OfType<OpenChoice>()
             .FirstOrDefault(choice => choice.Destination == preferences.Editor) ?? openAfterCreation.Items[0];
-        layout.Controls.Add(Field("Open after creation", openAfterCreation));
-        layout.Controls.Add(Actions(create));
+        layout.Controls.Add(Field("Open project in", openAfterCreation));
+        layout.Controls.Add(Actions(create, import));
+        import.Click += async (_, _) =>
+        {
+            if (importSelection is null)
+                await ChooseExistingApp();
+            else
+                SelectImport(null);
+        };
         foreach (var input in new[] { appName, package, parent, repo })
             input.TextChanged += (_, _) => ValidateProject();
         appName.TextChanged += (_, _) => SuggestNames();
         create.Click += async (_, _) =>
         {
-            if (!ValidateProject() || connection is null || !EditDesignBrief())
+            var selectedApp = importSelection;
+            if (!ValidateProject() || connection is null || (selectedApp is null && !EditDesignBrief()))
                 return;
             var destination = OpenDestination;
             var projectName = package.Text;
             var folder = Path.GetFullPath(Path.Combine(parent.Text, projectName));
-            var deferEditorOpen = destination == ProjectDestination.VsCode && designDraft.HasContent
+            var brief = selectedApp is null ? designDraft : new DesignBrief("", []);
+            var deferEditorOpen = destination == ProjectDestination.VsCode && brief.HasContent
                 && planningChoice.Planner == Planner.Codex;
             string result = "";
-            if (await Run("Create Fluent project", async (progress, cancellationToken) =>
+            if (await Run(selectedApp is null ? "Create Fluent project" : "Import ServiceNow app", async (progress, cancellationToken) =>
             {
-                result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
-                    parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff, deferEditorOpen);
+                var scope = selectedApp?.App.Scope ?? MakeScope(connection.ScopePrefix, package.Text);
+                result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, scope,
+                    parent.Text, connection, RepositoryName, destination, brief, progress, cancellationToken, editorHandoff,
+                    deferEditorOpen, selectedApp?.App, selectedApp?.ConvertMetadata == true);
             }))
             {
                 preferences = new(parent.Text, SelectedRepositoryMode, destination,
-                    designDraft.HasContent ? planningChoice.Planner : preferences.Planning);
+                    brief.HasContent ? planningChoice.Planner : preferences.Planning);
                 var preferencesSaved = preferences.TrySave();
                 CodexPlanPreview? preview = null;
                 if (deferEditorOpen)
@@ -298,7 +315,7 @@ internal sealed partial class Wizard : Form
                     }))
                         preview = livePlan;
                 }
-                var designResult = designDraft.HasContent && !closeAfterCancellation
+                var designResult = brief.HasContent && !closeAfterCancellation
                     ? await FinishDesign(folder, destination, preview) : null;
                 if (IsDisposed)
                     return;
@@ -464,6 +481,7 @@ internal sealed partial class Wizard : Form
     {
         if (busy || !project.Visible)
             return false;
+        create.Text = importSelection is null ? "Continue to design" : RepositoryName is null ? "Import app" : "Import and publish";
         if (string.IsNullOrWhiteSpace(appName.Text))
         {
             create.Enabled = false;

@@ -198,12 +198,13 @@ internal static partial class Workstation
 
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
         Connection connection, string? repoName, ProjectDestination destination, DesignBrief brief, IProgress<OperationProgress> progress,
-        CancellationToken cancellationToken, EditorHandoff? editorHandoff = null, bool deferEditorOpen = false)
+        CancellationToken cancellationToken, EditorHandoff? editorHandoff = null, bool deferEditorOpen = false,
+        InstanceApp? existingApp = null, bool convertMetadata = false)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
-        var steps = new ProgressSteps(progress, (repoName is null ? 6 : 8) - (deferEditorOpen ? 1 : 0));
+        var steps = new ProgressSteps(progress, (repoName is null ? 6 : 8) - (deferEditorOpen ? 1 : 0) + (convertMetadata ? 1 : 0));
         steps.Next("Checking the project tools…");
         await EnsureTools(steps.Update, project: true, github: repoName is not null, cancellationToken: cancellationToken);
         await EnsureSdk(steps.Update, cancellationToken);
@@ -223,14 +224,27 @@ internal static partial class Workstation
         CreateProjectDirectory(parent, project);
         try
         {
-            steps.Next("Scaffolding the Fluent project…");
-            await ScaffoldProject(project, name, package, scope, connection.Alias, cancellationToken);
+            if (existingApp is null)
+            {
+                steps.Next("Scaffolding the Fluent project…");
+                await ScaffoldProject(project, name, package, scope, connection.Alias, cancellationToken);
+            }
+            else
+            {
+                steps.Next("Downloading the app from ServiceNow…");
+                await ImportProject(project, package, existingApp, connection.Alias, cancellationToken);
+            }
             await using var instructions = Assembly.GetExecutingAssembly().GetManifestResourceStream("App-AGENTS.md")!;
             await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
                 await instructions.CopyToAsync(file, cancellationToken);
 
             await brief.Save(project, cancellationToken);
             await InstallProjectDependencies(project, steps, cancellationToken);
+            if (convertMetadata)
+            {
+                steps.Next("Converting supported metadata to Fluent…");
+                await ConvertImportedMetadata(project, cancellationToken);
+            }
             // Deploy scripts are added after restoring dependencies so existing cache keys still match.
             await AddDeploymentCheck(project, connection.Alias, cancellationToken);
             steps.Next("Building the Fluent app…");
@@ -245,7 +259,7 @@ internal static partial class Workstation
                 await RunGit(["config", "--local", "user.email", account is null ? "starter@localhost" :
                     $"{account.Id}+{account.Login}@users.noreply.github.com"], project);
             await RunGit(["add", "--all"], project);
-            await RunGit(["commit", "-m", "Scaffold ServiceNow Fluent app"], project);
+            await RunGit(["commit", "-m", existingApp is null ? "Scaffold ServiceNow Fluent app" : "Import existing ServiceNow app"], project);
 
             if (repository is not null)
             {
@@ -261,7 +275,8 @@ internal static partial class Workstation
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return deferEditorOpen ? $"Created {package}." : OpenProject(project, package, destination, editorHandoff, steps.Next);
+        return deferEditorOpen ? $"Created {package}." : OpenProject(project, package, destination, editorHandoff, steps.Next,
+            imported: existingApp is not null);
     }
 
     internal static async Task PrepareProjectDependencies(IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
@@ -303,6 +318,11 @@ internal static partial class Workstation
     {
         (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"],
             project, cancellationToken: cancellationToken)).RequireSuccess("Scaffolding the app");
+        await PinProjectDependencies(project, authAlias, cancellationToken);
+    }
+
+    private static async Task PinProjectDependencies(string project, string? authAlias, CancellationToken cancellationToken)
+    {
         var manifestPath = Path.Combine(project, "package.json");
         if (JsonNode.Parse(await File.ReadAllTextAsync(manifestPath, cancellationToken)) is not JsonObject manifest)
             throw new InvalidDataException("The ServiceNow SDK did not generate a valid package.json.");
@@ -399,8 +419,9 @@ internal static partial class Workstation
     };
 
     internal static string OpenProject(string project, string package, ProjectDestination destination,
-        EditorHandoff? editorHandoff, Action<string> report, string? previewFile = null)
+        EditorHandoff? editorHandoff, Action<string> report, string? previewFile = null, bool imported = false)
     {
+        var completed = imported ? "Imported" : "Created";
         try
         {
             if (editorHandoff?.Editor == destination)
@@ -413,9 +434,9 @@ internal static partial class Workstation
                     var temporary = handoff + ".tmp";
                     File.WriteAllText(temporary, JsonSerializer.Serialize(new { project, preview = previewFile }));
                     File.Move(temporary, handoff, overwrite: true);
-                    return $"Created {package}. Follow the planning response in {DestinationName(destination)}.";
+                    return $"{completed} {package}. Follow the planning response in {DestinationName(destination)}.";
                 }
-                return $"Created {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
+                return $"{completed} {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
             }
             var editor = FindEditor(destination);
             var editorName = DestinationName(destination);
@@ -424,8 +445,8 @@ internal static partial class Workstation
                 report("Opening the project folder…");
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(project) { UseShellExecute = true })?.Dispose();
                 return destination == ProjectDestination.Folder
-                    ? $"Created {package} and opened its folder."
-                    : $"Created {package} and opened its folder. {editorName} was unavailable.";
+                    ? $"{completed} {package} and opened its folder."
+                    : $"{completed} {package} and opened its folder. {editorName} was unavailable.";
             }
 
             report($"Opening the project in {editorName}…");
@@ -435,7 +456,7 @@ internal static partial class Workstation
                 start.ArgumentList.Add(previewFile);
             start.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             System.Diagnostics.Process.Start(start)?.Dispose();
-            return $"Created {package} and opened it in {editorName}.";
+            return $"{completed} {package} and opened it in {editorName}.";
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
