@@ -186,7 +186,7 @@ internal static partial class Workstation
     }
 
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
-        Connection connection, string? repoName, ProjectDestination destination, IProgress<OperationProgress> progress,
+        Connection connection, string? repoName, ProjectDestination destination, DesignBrief brief, IProgress<OperationProgress> progress,
         CancellationToken cancellationToken, EditorHandoff? editorHandoff = null)
     {
         var project = Path.Combine(parent, package);
@@ -218,6 +218,7 @@ internal static partial class Workstation
             await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
                 await instructions.CopyToAsync(file, cancellationToken);
 
+            await brief.Save(project, cancellationToken);
             await InstallProjectDependencies(project, steps, cancellationToken);
             steps.Next("Building the Fluent app…");
             (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");

@@ -27,7 +27,7 @@ internal sealed partial class Wizard : Form
     private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false, Margin = Padding.Empty };
     private readonly Button next = Button("Continue", primary: true);
     private readonly Button back = Button("Back");
-    private readonly Button create = Button("Create app", primary: true);
+    private readonly Button create = Button("Continue to design", primary: true);
     private readonly TableLayoutPanel footer = new()
     {
         Dock = DockStyle.Bottom, Visible = false, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
@@ -265,16 +265,20 @@ internal sealed partial class Wizard : Form
         appName.TextChanged += (_, _) => SuggestNames();
         create.Click += async (_, _) =>
         {
-            if (!ValidateProject() || connection is null)
+            if (!ValidateProject() || connection is null || !EditDesignBrief())
                 return;
             var destination = (openAfterCreation.SelectedItem as OpenChoice)?.Destination ?? ProjectDestination.Folder;
             string result = "";
             if (await Run("Create Fluent project", async (progress, cancellationToken) =>
             {
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
-                    parent.Text, connection, RepositoryName, destination, progress, cancellationToken, editorHandoff);
+                    parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff);
             }))
-                ShowCompletion(result);
+            {
+                var planning = await PlanProject(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
+                if (!IsDisposed)
+                    ShowCompletion(result + "\n\n" + planning);
+            }
         };
     }
 
@@ -452,7 +456,7 @@ internal sealed partial class Wizard : Form
         : name.EndsWith(".git", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".wiki", StringComparison.OrdinalIgnoreCase)
             ? "Choose a GitHub repo name without a .git or .wiki suffix." : null;
 
-    private async Task<bool> Run(string operationName, Func<IProgress<OperationProgress>, CancellationToken, Task> operation)
+    private async Task<bool> Run(string operationName, Func<IProgress<OperationProgress>, CancellationToken, Task> operation, string cancelLabel = "Cancel setup")
     {
         if (busy)
             return false;
@@ -463,6 +467,7 @@ internal sealed partial class Wizard : Form
         var updatesVisible = updateButton.Visible;
         accounts.Enabled = project.Enabled = false;
         updateButton.Hide();
+        cancelOperation.Text = cancelLabel;
         cancelOperation.Enabled = true;
         cancelOperation.Show();
         CancelButton = cancelOperation;
