@@ -160,10 +160,25 @@ internal sealed partial class Wizard : Form
     private void BuildProject()
     {
         var layout = BuildLayout(project, 8);
-        var summary = new Label { Name = "ConnectionSummary", AutoSize = true,
-            ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Accent };
-        layout.Controls.Add(summary);
-        project.VisibleChanged += (_, _) => summary.Text = connection is null ? "" : $"{connection.Instance}{Workstation.InstanceSuffix} ({connection.Alias})";
+        var linkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : Accent;
+        var currentInstance = new LinkLabel
+        {
+            Name = "CurrentInstance",
+            AutoSize = true,
+            TabStop = true,
+            LinkBehavior = LinkBehavior.AlwaysUnderline,
+            LinkColor = linkColor,
+            ActiveLinkColor = linkColor,
+            VisitedLinkColor = linkColor,
+            AccessibleDescription = "Opens the ServiceNow instance picker."
+        };
+        layout.Controls.Add(currentInstance);
+        project.VisibleChanged += (_, _) =>
+        {
+            currentInstance.Text = connection is null ? "" : $"{connection.Instance}{Workstation.InstanceSuffix} ({connection.Alias})";
+            currentInstance.Visible = connection is not null;
+        };
+        currentInstance.LinkClicked += async (_, _) => await OpenConnections();
         layout.Controls.Add(Field("App name", appName));
         layout.Controls.Add(Field("Project folder name", package));
         parent.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -194,9 +209,7 @@ internal sealed partial class Wizard : Form
         openAfterCreation.Items.AddRange(["VS Code", "Antigravity IDE", "Project folder"]);
         openAfterCreation.SelectedIndex = (int)ProjectDestination.VsCode;
         layout.Controls.Add(Field("Open after creation", openAfterCreation));
-        var settings = Button("Change instance");
-        settings.Click += async (_, _) => await OpenConnections();
-        layout.Controls.Add(Actions(create, settings));
+        layout.Controls.Add(Actions(create));
         foreach (var input in new[] { appName, package, parent, repo })
             input.TextChanged += (_, _) => ValidateProject();
         appName.TextChanged += (_, _) => SuggestNames();
