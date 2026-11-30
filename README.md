@@ -8,6 +8,8 @@ Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow Ap
 
 After setup, enter a display name and choose a parent folder. The wizard suggests a project folder and generates the ServiceNow scope from the selected connection and folder name. The scope is recorded in `now.config.json`. By default, the wizard creates a private GitHub repo named after the project. Choose **Private GitHub repo with a custom name** to override it, or **Local Git only** to skip GitHub entirely. The wizard prompts for GitHub sign-in only when publishing. Use a fresh project name for each app.
 
+The installer prepares a local cache of the pinned project dependencies. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`.
+
 If publishing fails, the local project remains in place. Check the named GitHub repo and `git remote -v` before retrying. If `origin` points to the new private repo, run `git push -u origin main` from the project folder.
 
 When an operation fails, choose **Copy report** in the error dialog to capture the step, app version, and tool diagnostics. The report masks common credentials, ServiceNow instance names, and user profile paths. Review it before sharing.

@@ -28,19 +28,24 @@ internal static class Program
                     return;
                 step = "Replace the installed executable";
                 if (File.Exists(InstalledExecutable) && ReleaseUpdater.ReadVersion(executable) > ReleaseUpdater.ReadVersion(InstalledExecutable))
+                {
                     ReplaceExecutable(executable);
+                    InstallPreparation.Run(quiet: true);
+                }
                 return;
             }
             if (args.Contains("--install") || Path.GetFileName(executable).StartsWith("Install-", StringComparison.OrdinalIgnoreCase))
             {
                 operation = "Install the wizard";
                 step = "Install the executable and create the Start menu shortcut";
-                if (args.Contains("--quiet") || MessageBox.Show(
+                var quiet = args.Contains("--quiet");
+                if (quiet || MessageBox.Show(
                     "Install ServiceNow Fluent Starter for this Windows user?", Name,
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
                 {
                     Install(executable);
-                    if (!args.Contains("--quiet"))
+                    InstallPreparation.Run(quiet);
+                    if (!quiet)
                         Process.Start(new ProcessStartInfo(InstalledExecutable) { UseShellExecute = true });
                 }
                 return;

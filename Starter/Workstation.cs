@@ -207,16 +207,12 @@ internal static partial class Workstation
         try
         {
             steps.Next("Scaffolding the Fluent project…");
-            (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"], project))
-                .RequireSuccess("Scaffolding the app");
-            (await RunNpm(["pkg", "set", $"devDependencies.@servicenow/sdk={SdkVersion}", $"engines.node={NodeVersion}",
-                $"scripts.deploy:dev=now-sdk install --auth {connection.Alias}"], project)).RequireSuccess("Configuring the project");
+            await ScaffoldProject(project, name, package, scope, connection.Alias);
             await using var instructions = Assembly.GetExecutingAssembly().GetManifestResourceStream("App-AGENTS.md")!;
             await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
                 await instructions.CopyToAsync(file);
 
-            steps.Next("Installing project dependencies. A fresh install may take a minute.");
-            (await RunNpm(["install", "--prefer-online", "--no-fund"], project)).RequireSuccess("Installing dependencies");
+            await InstallProjectDependencies(project, steps);
             steps.Next("Building the Fluent app…");
             (await RunNpm(["run", "build"], project)).RequireSuccess("Building the app");
 
@@ -244,6 +240,73 @@ internal static partial class Workstation
 
         return OpenProject(project, package, destination, steps);
     }
+
+    internal static async Task PrepareProjectDependencies(IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    {
+        var steps = new ProgressSteps(progress, 3);
+        steps.Next("Checking Node.js and the ServiceNow SDK…");
+        await EnsureTools(steps.Update, project: false, cancellationToken: cancellationToken);
+        await EnsureSdk(steps.Update, cancellationToken);
+
+        var staging = Path.Combine(Tools, $".dependency-setup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            steps.Next("Checking the Fluent project dependency versions…");
+            await ScaffoldProject(staging, "Fluent Starter Cache", "fluent-starter-cache", "x_fluent_cache",
+                cancellationToken: cancellationToken);
+            var cache = ProjectDependencyCache.ForProject(staging, Tools)
+                ?? throw new InvalidOperationException("The SDK did not generate a project that supports dependency caching.");
+            if (cache.HasRequiredEntries())
+                return;
+
+            steps.Next("Installing dependencies for new projects…");
+            await InstallWithNpm(staging, cancellationToken);
+            steps.Update("Saving dependencies for new projects…");
+            await Task.Run(() => cache.Save(cancellationToken), cancellationToken);
+        }
+        finally
+        {
+            try { Directory.Delete(staging, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static async Task ScaffoldProject(string project, string name, string package, string scope,
+        string? authAlias = null, CancellationToken cancellationToken = default)
+    {
+        (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"],
+            project, cancellationToken: cancellationToken)).RequireSuccess("Scaffolding the app");
+        var deployScript = authAlias is null ? Array.Empty<string>() : new[] { $"scripts.deploy:dev=now-sdk install --auth {authAlias}" };
+        (await RunNpm(["pkg", "set", $"devDependencies.@servicenow/sdk={SdkVersion}", $"engines.node={NodeVersion}", .. deployScript],
+            project, cancellationToken: cancellationToken)).RequireSuccess("Configuring the project");
+    }
+
+    private static async Task InstallProjectDependencies(string project, ProgressSteps steps)
+    {
+        steps.Next("Checking for cached project dependencies…");
+        var cache = ProjectDependencyCache.ForProject(project, Tools);
+        if (cache is { IsAvailable: true })
+        {
+            steps.Update("Restoring project dependencies from the local cache…");
+            if (await Task.Run(cache.TryRestore))
+                return;
+        }
+
+        steps.Update("Installing project dependencies. A fresh install may take a minute.");
+        await InstallWithNpm(project);
+        if (cache is not null)
+        {
+            steps.Update("Caching dependencies for future projects…");
+            try { await Task.Run(() => cache.Save()); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
+    }
+
+    private static async Task InstallWithNpm(string project, CancellationToken cancellationToken = default) =>
+        (await RunNpm(["install", "--prefer-online", "--no-fund"], project, cancellationToken: cancellationToken))
+        .RequireSuccess("Installing dependencies");
 
     private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps)
     {
@@ -327,29 +390,30 @@ internal static partial class Workstation
     }
 
     private static async Task EnsureTools(Action<string> status, bool project, bool github = false,
-        ProjectDestination destination = ProjectDestination.Folder)
+        ProjectDestination destination = ProjectDestination.Folder, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Tools);
         if (!NodePresent)
         {
             status($"Installing Node.js {NodeVersion}…");
             var name = $"node-v{NodeVersion}-win-x64.zip";
             var release = $"https://nodejs.org/dist/v{NodeVersion}";
-            var checksums = await Http.GetStringAsync(release + "/SHASUMS256.txt");
+            var checksums = await Http.GetStringAsync(release + "/SHASUMS256.txt", cancellationToken);
             var checksum = checksums.Split('\n').Select(line => line.Trim().Split("  ", 2)).Single(entry => entry.Length == 2 && entry[1] == name)[0];
-            await DownloadZip(release + "/" + name, checksum, Tools);
+            await DownloadZip(release + "/" + name, checksum, Tools, cancellationToken);
         }
         if (project && Git is null)
         {
             status("Installing Git…");
             await DownloadZip("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
-                "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd", MinGit);
+                "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd", MinGit, cancellationToken);
         }
         if (github && Gh is null)
         {
             status("Installing GitHub CLI…");
             await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
-                "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory);
+                "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory, cancellationToken);
         }
         if (destination == ProjectDestination.VsCode && Code is null)
         {
@@ -363,20 +427,20 @@ internal static partial class Workstation
             throw new InvalidOperationException("Some tools could not be found after installation.");
     }
 
-    private static async Task DownloadZip(string url, string sha256, string destination)
+    private static async Task DownloadZip(string url, string sha256, string destination, CancellationToken cancellationToken = default)
     {
         var download = Path.Combine(Tools, Guid.NewGuid().ToString("N") + ".zip");
         try
         {
-            await using (var remote = await Http.GetStreamAsync(url))
+            await using (var remote = await Http.GetStreamAsync(url, cancellationToken))
             await using (var local = File.Create(download))
-                await remote.CopyToAsync(local);
+                await remote.CopyToAsync(local, cancellationToken);
             await using (var local = File.OpenRead(download))
             {
-                if (!Convert.ToHexString(await SHA256.HashDataAsync(local)).Equals(sha256, StringComparison.OrdinalIgnoreCase))
+                if (!Convert.ToHexString(await SHA256.HashDataAsync(local, cancellationToken)).Equals(sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"The download checksum did not match for {Path.GetFileName(url)}.");
             }
-            await Task.Run(() => ZipFile.ExtractToDirectory(download, destination, overwriteFiles: true));
+            await Task.Run(() => ZipFile.ExtractToDirectory(download, destination, overwriteFiles: true), cancellationToken);
         }
         finally
         {
@@ -384,7 +448,7 @@ internal static partial class Workstation
         }
     }
 
-    private static async Task EnsureSdk(Action<string> status)
+    private static async Task EnsureSdk(Action<string> status, CancellationToken cancellationToken = default)
     {
         if (File.Exists(SdkEntry))
             return;
@@ -392,7 +456,8 @@ internal static partial class Workstation
         status($"Installing ServiceNow SDK {SdkVersion}. This may take a minute on first use.");
         var staging = Path.Combine(Tools, $".sdk-install-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(3));
         try
         {
             var manifest = new
@@ -413,7 +478,7 @@ internal static partial class Workstation
             try { Directory.Move(staging, SdkDirectory); }
             catch (IOException) when (File.Exists(SdkEntry)) { } // Another wizard finished setup first.
         }
-        catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException("ServiceNow SDK installation timed out. Check your npm registry connection, then try again.", error);
         }
@@ -466,7 +531,7 @@ internal static partial class Workstation
         return null;
     }
 
-    private sealed class ProgressSteps(IProgress<OperationProgress> progress, int total)
+    private sealed class ProgressSteps(IProgress<OperationProgress>? progress, int total)
     {
         private int step;
 
@@ -476,7 +541,7 @@ internal static partial class Workstation
             Update(message);
         }
 
-        internal void Update(string message) => progress.Report(new OperationProgress(step, total, message));
+        internal void Update(string message) => progress?.Report(new OperationProgress(step, total, message));
     }
     private static string SystemProgram(params string[] parts) =>
         Path.Combine([Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), .. parts]);
