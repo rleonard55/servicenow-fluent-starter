@@ -222,6 +222,7 @@ internal static partial class Workstation
         }
         cancellationToken.ThrowIfCancellationRequested();
         CreateProjectDirectory(parent, project);
+        FailureReport? conversionReport = null;
         try
         {
             if (existingApp is null)
@@ -240,19 +241,21 @@ internal static partial class Workstation
 
             await brief.Save(project, cancellationToken);
             await InstallProjectDependencies(project, steps, cancellationToken);
-            if (convertMetadata)
-            {
-                steps.Next("Converting supported metadata to Fluent…");
-                await ConvertImportedMetadata(project, cancellationToken);
-            }
             // Deploy scripts are added after restoring dependencies so existing cache keys still match.
             await AddDeploymentCheck(project, connection.Alias, cancellationToken);
-            steps.Next("Building the Fluent app…");
-            (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
+            if (convertMetadata)
+                conversionReport = await BuildWithOptionalConversion(project, steps, cancellationToken);
+            else
+            {
+                steps.Next("Building the Fluent app…");
+                (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             steps.Next("Committing the project…");
             await RunGit(["init", "--initial-branch=main"], project);
+            if (conversionReport is not null)
+                await File.WriteAllTextAsync(Path.Combine(project, ".git", "fluent-import-report.txt"), conversionReport.Details, cancellationToken);
             if ((await ToolProcess.Run(Git!, ["config", "--get", "user.name"], project, ToolPath)).ExitCode != 0)
                 await RunGit(["config", "--local", "user.name", account?.Login ?? "ServiceNow Fluent Starter"], project);
             if ((await ToolProcess.Run(Git!, ["config", "--get", "user.email"], project, ToolPath)).ExitCode != 0)
@@ -275,8 +278,11 @@ internal static partial class Workstation
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return deferEditorOpen ? $"Created {package}." : OpenProject(project, package, destination, editorHandoff, steps.Next,
-            imported: existingApp is not null);
+        if (deferEditorOpen)
+            return $"Created {package}.";
+        var result = OpenProject(project, package, destination, editorHandoff, steps.Next, imported: existingApp is not null);
+        return conversionReport is null ? result : result +
+            "\n\nFluent conversion failed. The SDK built the app using the original XML. See .git/fluent-import-report.txt for details.";
     }
 
     internal static async Task PrepareProjectDependencies(IProgress<OperationProgress>? progress, CancellationToken cancellationToken)

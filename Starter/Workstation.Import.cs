@@ -64,11 +64,109 @@ internal static partial class Workstation
         await PinProjectDependencies(project, alias, cancellationToken);
     }
 
-    private static async Task ConvertImportedMetadata(string project, CancellationToken cancellationToken)
+    private static async Task<FailureReport?> BuildWithOptionalConversion(string project, ProgressSteps steps,
+        CancellationToken cancellationToken)
     {
+        project = Path.GetFullPath(project);
+        steps.Next("Converting supported metadata to Fluent…");
         var updates = Path.Combine(project, "metadata", "update");
-        if (Directory.Exists(updates) && Directory.EnumerateFiles(updates, "*.xml").Any())
-            (await Sdk(["transform", "--from", updates], project,
-                cancellationToken: cancellationToken)).RequireSuccess("Converting local app metadata to Fluent");
+        if (!Directory.Exists(updates) || !Directory.EnumerateFiles(updates, "*.xml", SearchOption.AllDirectories).Any())
+        {
+            steps.Next("Building the imported app…");
+            (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
+            return null;
+        }
+
+        // The SDK can remove converted XML, create source and key files, and leave build output.
+        string[] directories = ["metadata", "src", "dist"];
+        var backup = Path.Combine(Path.GetDirectoryName(project)!, $".fluent-conversion-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(backup);
+        var restore = false;
+        var building = false;
+        ToolProcess.ToolFailure? conversionFailure = null;
+        try
+        {
+            await Task.Run(() =>
+            {
+                foreach (var name in directories)
+                {
+                    var original = Path.Combine(project, name);
+                    if (Directory.Exists(original))
+                        CopyImportDirectory(original, Path.Combine(backup, name), cancellationToken);
+                }
+            }, cancellationToken);
+
+            restore = true;
+            try
+            {
+                (await Sdk(["transform", "--from", updates], project,
+                    cancellationToken: cancellationToken)).RequireSuccess("Converting local app metadata to Fluent");
+                steps.Next("Building the converted app…");
+                building = true;
+                (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the converted app");
+                restore = false;
+            }
+            catch (ToolProcess.ToolFailure error)
+            {
+                conversionFailure = error;
+            }
+        }
+        finally
+        {
+            await Task.Run(() =>
+            {
+                if (restore)
+                    RestoreImportedDirectories(project, backup, directories);
+                try { Directory.Delete(backup, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            });
+        }
+
+        if (conversionFailure is null)
+            return null;
+
+        const string fallback = "Fluent conversion failed. Building with the original XML…";
+        if (building)
+            steps.Update(fallback);
+        else
+            steps.Next(fallback);
+        (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app with its original XML");
+        return new FailureReport("Import ServiceNow app", building ? "Build converted Fluent" : "Convert XML to Fluent",
+            conversionFailure, [project, Path.GetFileName(project)]);
+    }
+
+    private static void CopyImportDirectory(string source, string destination, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        }
+        foreach (var child in Directory.EnumerateDirectories(source))
+            CopyImportDirectory(child, Path.Combine(destination, Path.GetFileName(child)), cancellationToken);
+    }
+
+    private static void RestoreImportedDirectories(string project, string backup, string[] directories)
+    {
+        // Move the failed output aside while restoring the backup. Leave the backup in place if a restore fails.
+        var failed = Directory.CreateDirectory(Path.Combine(backup, "failed")).FullName;
+        try
+        {
+            foreach (var name in directories)
+            {
+                var current = Path.Combine(project, name);
+                var original = Path.Combine(backup, name);
+                if (Directory.Exists(current))
+                    Directory.Move(current, Path.Combine(failed, name));
+                if (Directory.Exists(original))
+                    Directory.Move(original, current);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Could not restore the imported files. The conversion backup is at {backup}.", error);
+        }
     }
 }
