@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
 function activate(context) {
     let running = false;
@@ -19,21 +20,33 @@ function activate(context) {
             const executable = path.join(localData, 'Programs', 'ServiceNow Fluent Starter', 'ServiceNowFluent.exe');
             const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fluent-starter-vscode-'));
             const resultFile = path.join(directory, 'project.txt');
-            let project;
+            const previewFile = resultFile + '.preview';
+            const waiting = new AbortController();
+            let handoff;
             try {
                 const editor = vscode.env.appName.toLowerCase().includes('antigravity') ? 'antigravity' : 'vscode';
-                await runWizard(executable, editor, resultFile);
-                try {
-                    project = await fs.readFile(resultFile, 'utf8');
-                } catch (error) {
-                    if (error.code !== 'ENOENT') throw error;
-                }
+                const closing = runWizard(executable, editor, resultFile);
+                handoff = await Promise.race([
+                    closing.then(async () => {
+                        const preview = await readIfPresent(previewFile);
+                        if (preview) return JSON.parse(preview);
+                        return { project: await readIfPresent(resultFile) };
+                    }),
+                    waitForPreview(previewFile, waiting.signal)
+                ]);
             } finally {
+                waiting.abort();
                 await fs.unlink(resultFile).catch(() => {});
+                await fs.unlink(previewFile).catch(() => {});
+                await fs.unlink(previewFile + '.tmp').catch(() => {});
                 await fs.rmdir(directory).catch(() => {});
             }
-            if (project)
-                await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(project), { forceReuseWindow: true });
+            if (handoff?.project) {
+                const options = { forceReuseWindow: true };
+                if (handoff.preview)
+                    options.filesToOpen = [vscode.Uri.file(handoff.preview)];
+                await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(handoff.project), options);
+            }
         } catch (error) {
             vscode.window.showErrorMessage(error.code === 'ENOENT'
                 ? 'Install ServiceNow Fluent Starter before running this command.'
@@ -44,6 +57,23 @@ function activate(context) {
     }));
 }
 
+async function readIfPresent(file) {
+    try {
+        return await fs.readFile(file, 'utf8');
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+    }
+}
+
+async function waitForPreview(file, signal) {
+    while (!signal.aborted) {
+        const preview = await readIfPresent(file);
+        if (preview) return JSON.parse(preview);
+        await delay(200, undefined, { signal });
+    }
+}
+
 function runWizard(executable, editor, resultFile) {
     const env = { ...process.env };
     // The wizard runs Git independently of the editor's temporary config overrides.
@@ -52,7 +82,7 @@ function runWizard(executable, editor, resultFile) {
             delete env[key];
     }
     return new Promise((resolve, reject) => {
-        const child = spawn(executable, ['--editor-result', editor, resultFile], { stdio: 'ignore', env });
+        const child = spawn(executable, ['--editor-result', editor, resultFile], { stdio: 'ignore', detached: true, env });
         child.once('error', reject);
         child.once('exit', (code) => {
             if (code === 0) resolve();

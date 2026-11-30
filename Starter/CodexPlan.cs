@@ -32,7 +32,7 @@ internal static partial class CodexPlan
     }
 
     internal static async Task<Guid> Start(string executable, string project,
-        IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        IProgress<OperationProgress>? progress, CancellationToken cancellationToken, CodexPlanPreview? preview = null)
     {
         progress?.Report(new(1, 3, "Connecting to Codex…"));
         cancellationToken.ThrowIfCancellationRequested();
@@ -98,6 +98,8 @@ internal static partial class CodexPlan
             var brief = await File.ReadAllTextAsync(Path.Combine(project, DesignBrief.FileName), token);
             var text = "Plan this ServiceNow Fluent app. " + DesignBrief.PlanningInstructions +
                 " Address each selected component.\n\n" + brief;
+            // Notifications may arrive before the start acknowledgement.
+            var pending = new Queue<JsonElement>();
             var turn = await rpc.Call("turn/start", new
             {
                 threadId,
@@ -107,17 +109,27 @@ internal static partial class CodexPlan
                     mode = "plan",
                     settings = new { model, reasoning_effort = ReadString(plan, "reasoning_effort"), developer_instructions = (string?)null }
                 }
-            }, token);
+            }, token, pending.Enqueue);
             var turnId = ReadString(turn.GetProperty("turn"), "id");
             if (string.IsNullOrWhiteSpace(turnId))
                 throw new InvalidOperationException("Codex did not return a planning turn.");
 
-            progress?.Report(new(3, 3, "Waiting for Codex’s first planning response…"));
+            progress?.Report(new(3, 3, preview is null ? "Waiting for the first Codex response…"
+                : "Streaming the Codex plan in VS Code…"));
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             wait.CancelAfter(TurnTimeout);
             while (true)
             {
-                var message = await rpc.Receive(wait.Token);
+                var message = pending.TryDequeue(out var queued) ? queued : await rpc.Receive(wait.Token);
+                if (preview is not null)
+                {
+                    try { await preview.Show(message, threadId!, turnId, wait.Token); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        preview = null;
+                        progress?.Report(new(3, 3, "The live preview is unavailable. Codex is still planning…"));
+                    }
+                }
                 if (ReadString(message, "method") != "turn/completed")
                     continue;
                 var update = message.GetProperty("params");
@@ -201,7 +213,7 @@ internal static partial class CodexPlan
         }
     }
 
-    private static string? ReadString(JsonElement value, string name) =>
+    internal static string? ReadString(JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString() : null;
 
@@ -215,15 +227,20 @@ internal static partial class CodexPlan
             await input.FlushAsync(token);
         }
 
-        internal async Task<JsonElement> Call(string method, object parameters, CancellationToken token)
+        internal async Task<JsonElement> Call(string method, object parameters, CancellationToken token, Action<JsonElement>? notification = null)
         {
             var id = ++requestId;
             await Send(new { id, method, @params = parameters }, token);
             while (true)
             {
                 var message = await Receive(token);
-                if (ReadString(message, "method") is not null || !message.TryGetProperty("id", out var replyId)
-                    || replyId.ValueKind != JsonValueKind.Number || replyId.GetInt32() != id)
+                if (ReadString(message, "method") is not null)
+                {
+                    notification?.Invoke(message);
+                    continue;
+                }
+                if (!message.TryGetProperty("id", out var replyId) || replyId.ValueKind != JsonValueKind.Number
+                    || replyId.GetInt32() != id)
                     continue;
                 if (message.TryGetProperty("error", out var error))
                 {

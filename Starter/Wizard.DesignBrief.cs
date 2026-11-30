@@ -145,14 +145,14 @@ internal sealed partial class Wizard
         return answer == DialogResult.OK;
     }
 
-    private async Task<string> FinishDesign(string folder, ProjectDestination destination)
+    private async Task<string> FinishDesign(string folder, ProjectDestination destination, CodexPlanPreview? preview)
     {
         if (planningChoice.Planner == Planner.SaveBrief)
             return "Saved the design brief locally.";
         if (!planningChoice.CanLaunch)
             return planningChoice.CopyEditorPrompt();
         if (planningChoice.Planner == Planner.Codex)
-            return await PlanProjectInCodex(planningChoice.Executable!, folder, destination);
+            return await PlanProjectInCodex(planningChoice.Executable!, folder, destination, preview);
 
         var launched = await Run($"Start planning in {planningChoice.Name}", async (progress, token) =>
         {
@@ -163,13 +163,26 @@ internal sealed partial class Wizard
             : $"Saved the design brief locally. In {planningChoice.Name}, run /plan and ask it to read {DesignBrief.FileName}.";
     }
 
-    private async Task<string> PlanProjectInCodex(string executable, string folder, ProjectDestination destination)
+    private async Task<string> PlanProjectInCodex(string executable, string folder, ProjectDestination destination, CodexPlanPreview? preview)
     {
         const string recovery = "Open the project in Codex, select Plan mode, and ask it to use " + DesignBrief.FileName + ".";
         Guid thread = default;
         var planned = await Run("Start Codex planning", async (progress, token) =>
         {
-            thread = await CodexPlan.Start(executable, folder, progress, token);
+            try
+            {
+                thread = await CodexPlan.Start(executable, folder, progress, token, preview);
+            }
+            finally
+            {
+                if (preview is not null)
+                {
+                    var status = thread != Guid.Empty ? "Planning finished. Continue in Codex chat history."
+                        : token.IsCancellationRequested ? "Planning cancelled." : "Planning stopped. Check the wizard for details.";
+                    try { await preview.Publish(status); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
+            }
         }, cancelLabel: "Cancel planning");
 
         if (!planned)

@@ -399,7 +399,7 @@ internal static partial class Workstation
     };
 
     internal static string OpenProject(string project, string package, ProjectDestination destination,
-        EditorHandoff? editorHandoff, Action<string> report)
+        EditorHandoff? editorHandoff, Action<string> report, string? previewFile = null)
     {
         try
         {
@@ -407,6 +407,14 @@ internal static partial class Workstation
             {
                 report("Preparing to open the project in the current editor window…");
                 File.WriteAllText(editorHandoff.ResultFile, project);
+                if (previewFile is not null)
+                {
+                    var handoff = editorHandoff.ResultFile + ".preview";
+                    var temporary = handoff + ".tmp";
+                    File.WriteAllText(temporary, JsonSerializer.Serialize(new { project, preview = previewFile }));
+                    File.Move(temporary, handoff, overwrite: true);
+                    return $"Created {package}. Follow the planning response in {DestinationName(destination)}.";
+                }
                 return $"Created {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
             }
             var editor = FindEditor(destination);
@@ -423,6 +431,8 @@ internal static partial class Workstation
             report($"Opening the project in {editorName}…");
             var start = new System.Diagnostics.ProcessStartInfo(editor) { UseShellExecute = false };
             start.ArgumentList.Add(project);
+            if (previewFile is not null)
+                start.ArgumentList.Add(previewFile);
             start.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
             System.Diagnostics.Process.Start(start)?.Dispose();
             return $"Created {package} and opened it in {editorName}.";

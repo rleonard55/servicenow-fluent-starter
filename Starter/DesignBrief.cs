@@ -26,7 +26,7 @@ internal sealed record DesignBrief(string Prompt, IReadOnlyList<string> Componen
             : string.Join(Environment.NewLine, Components.Select(component => "- " + component));
         var markdown = $"# App design brief\n\n## What the app should do\n\n{description}\n\n## Components to include in the design\n\n{components}\n";
         // Ignore the brief before writing it so the first commit cannot publish it.
-        await File.AppendAllTextAsync(Path.Combine(project, ".gitignore"), $"\n/{FileName}\n", cancellationToken);
+        await File.AppendAllTextAsync(Path.Combine(project, ".gitignore"), $"\n/{FileName}\n/{CodexPlanPreview.FileName}\n", cancellationToken);
         await File.WriteAllTextAsync(Path.Combine(project, FileName), markdown, cancellationToken);
     }
 }

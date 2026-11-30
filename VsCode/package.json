@@ -2,7 +2,7 @@
   "name": "servicenow-fluent-starter",
   "displayName": "ServiceNow Fluent Starter",
   "description": "Open the installed ServiceNow Fluent Starter from the Command Palette.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "fluent-starter",
   "engines": { "vscode": "^1.85.0" },
   "main": "./extension.js",

@@ -286,19 +286,22 @@ internal sealed partial class Wizard : Form
                 preferences = new(parent.Text, SelectedRepositoryMode, destination,
                     designDraft.HasContent ? planningChoice.Planner : preferences.Planning);
                 var preferencesSaved = preferences.TrySave();
-                var designResult = designDraft.HasContent ? await FinishDesign(folder, destination) : null;
-                if (IsDisposed)
-                    return;
+                CodexPlanPreview? preview = null;
                 if (deferEditorOpen)
                 {
-                    await Run("Open the project in VS Code", (progress, token) =>
+                    var livePlan = new CodexPlanPreview(folder);
+                    if (await Run("Open the plan preview in VS Code", async (progress, token) =>
                     {
-                        token.ThrowIfCancellationRequested();
+                        await livePlan.Publish("Connecting to Codex…", token);
                         result = Workstation.OpenProject(folder, projectName, destination, editorHandoff,
-                            status => progress.Report(new(1, 1, status)));
-                        return Task.CompletedTask;
-                    });
+                            status => progress.Report(new(1, 1, status)), livePlan.FilePath);
+                    }))
+                        preview = livePlan;
                 }
+                var designResult = designDraft.HasContent && !closeAfterCancellation
+                    ? await FinishDesign(folder, destination, preview) : null;
+                if (IsDisposed)
+                    return;
                 if (designResult is not null)
                     result += "\n\n" + designResult;
                 if (!preferencesSaved)
