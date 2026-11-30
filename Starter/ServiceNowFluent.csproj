@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../App-AGENTS.md" LogicalName="App-AGENTS.md" />
+    <EmbeddedResource Include="verify-deploy.mjs" LogicalName="verify-deploy.mjs" />
     <EmbeddedResource Include="../VsCode/package.json" LogicalName="Editor.package.json" />
     <EmbeddedResource Include="../VsCode/extension.js" LogicalName="Editor.extension.js" />
     <EmbeddedResource Include="../VsCode/extension.vsixmanifest" LogicalName="Editor.extension.vsixmanifest" />

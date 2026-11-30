@@ -231,6 +231,8 @@ internal static partial class Workstation
 
             await brief.Save(project, cancellationToken);
             await InstallProjectDependencies(project, steps, cancellationToken);
+            // Deploy scripts are added after restoring dependencies so existing cache keys still match.
+            await AddDeploymentCheck(project, connection.Alias, cancellationToken);
             steps.Next("Building the Fluent app…");
             (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
 
@@ -313,6 +315,23 @@ internal static partial class Workstation
         ManifestSection(manifest, "engines")["node"] = NodeVersion;
         if (authAlias is not null)
             ManifestSection(manifest, "scripts")["deploy:dev"] = $"npm run build && now-sdk install --auth {authAlias}";
+        await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(ManifestFormat) + "\n", cancellationToken);
+    }
+
+    private static async Task AddDeploymentCheck(string project, string authAlias, CancellationToken cancellationToken)
+    {
+        const string scriptPath = "scripts/verify-deploy.mjs";
+        const string install = "npm run build && node " + scriptPath + " && now-sdk install";
+        Directory.CreateDirectory(Path.Combine(project, "scripts"));
+        await using var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("verify-deploy.mjs")!;
+        await using (var target = File.Create(Path.Combine(project, scriptPath)))
+            await source.CopyToAsync(target, cancellationToken);
+
+        var manifestPath = Path.Combine(project, "package.json");
+        var manifest = JsonNode.Parse(await File.ReadAllTextAsync(manifestPath, cancellationToken))!.AsObject();
+        var scripts = ManifestSection(manifest, "scripts");
+        scripts["deploy"] = install;
+        scripts["deploy:dev"] = $"{install} --auth {authAlias}";
         await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(ManifestFormat) + "\n", cancellationToken);
     }
 

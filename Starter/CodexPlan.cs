@@ -179,7 +179,7 @@ internal static partial class CodexPlan
 
     internal static string Handoff(Guid thread, ProjectDestination destination)
     {
-        const string implementation = " To implement the plan, continue in a Codex session with workspace write access.";
+        const string implementation = " App implementation is pending. Continue in a Codex session with workspace write access before deploying.";
         if (destination == ProjectDestination.VsCode)
             return "Plan saved in Codex chat history in VS Code." + implementation;
 
