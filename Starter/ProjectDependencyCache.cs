@@ -51,13 +51,13 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         return new ProjectDependencyCache(project, name, Path.Combine(tools, "project-dependencies-v1", key + ".zip"));
     }
 
-    internal async Task<bool> TryRestore(CancellationToken cancellationToken)
+    internal async Task<bool> TryRestore(CancellationToken cancellationToken, Action<int>? reportProgress = null)
     {
         // Stage on the project volume so an interrupted restore never exposes half an install.
         var staging = Path.Combine(Path.GetDirectoryName(project)!, $".fluent-dependencies-{Guid.NewGuid():N}");
         try
         {
-            await ZipFile.ExtractToDirectoryAsync(archivePath, staging, cancellationToken);
+            await ExtractArchive(staging, cancellationToken, reportProgress);
             var modules = Path.Combine(staging, Modules);
             if (!File.Exists(Path.Combine(modules, ".bin", "now-sdk.cmd")))
                 return false;
@@ -75,7 +75,7 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
             File.Move(lockPath, Path.Combine(project, LockFile));
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
         {
             return false;
         }
@@ -86,6 +86,72 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
             catch (UnauthorizedAccessException) { }
         }
     }
+
+    private async Task ExtractArchive(string staging, CancellationToken cancellationToken, Action<int>? reportProgress)
+    {
+        // Each worker uses its own reader. Keep the index open so the cache cannot be replaced mid-restore.
+        using var index = ZipFile.OpenRead(archivePath);
+        var root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
+        var files = new List<(int EntryIndex, string Destination)>(index.Entries.Count);
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < index.Entries.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = index.Entries[i];
+            if (Path.IsPathRooted(entry.FullName) || entry.FullName.Contains(':'))
+                throw new InvalidDataException("The dependency cache contains an invalid path.");
+            var destination = Path.GetFullPath(entry.FullName, staging);
+            if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The dependency cache contains a path outside the project staging folder.");
+
+            if (entry.Name.Length == 0)
+            {
+                directories.Add(destination);
+                continue;
+            }
+            files.Add((i, destination));
+            directories.Add(Path.GetDirectoryName(destination)!);
+        }
+
+        foreach (var directory in directories)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(directory);
+        }
+        if (files.Count == 0)
+            return;
+
+        var workers = Math.Min(4, files.Count);
+        var restored = 0;
+        var lastPercent = 0;
+        var reportEvery = Math.Max(1, files.Count / 20);
+        var reportLock = new object();
+        var options = new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cancellationToken };
+        await Parallel.ForEachAsync(Enumerable.Range(0, workers), options, (worker, token) =>
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            for (var i = worker; i < files.Count; i += workers)
+            {
+                token.ThrowIfCancellationRequested();
+                var (entryIndex, destination) = files[i];
+                archive.Entries[entryIndex].ExtractToFile(destination);
+                var count = Interlocked.Increment(ref restored);
+                if (reportProgress is null || (count < files.Count && count % reportEvery != 0))
+                    continue;
+                lock (reportLock)
+                {
+                    var percent = (int)(Volatile.Read(ref restored) * 100L / files.Count);
+                    if (percent > lastPercent)
+                    {
+                        lastPercent = percent;
+                        reportProgress(percent);
+                    }
+                }
+            }
+            return ValueTask.CompletedTask;
+        });
+    }
+
 
     internal void Save(CancellationToken cancellationToken = default)
     {

@@ -320,7 +320,8 @@ internal static partial class Workstation
         if (cache is { IsAvailable: true })
         {
             steps.Update("Restoring project dependencies from the local cache…");
-            if (await Task.Run(() => cache.TryRestore(cancellationToken), cancellationToken))
+            if (await Task.Run(() => cache.TryRestore(cancellationToken,
+                percent => steps.Update($"Restoring project dependencies from the local cache… {percent}%")), cancellationToken))
                 return;
         }
 
