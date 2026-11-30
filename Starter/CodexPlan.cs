@@ -96,9 +96,8 @@ internal static partial class CodexPlan
                 throw new InvalidOperationException("Codex returned an incomplete conversation.");
 
             var brief = await File.ReadAllTextAsync(Path.Combine(project, DesignBrief.FileName), token);
-            var text = $"Plan this ServiceNow Fluent app using the project’s AGENTS.md and the design brief below. " +
-                "Account for each selected component and the applicable rules. Ask any clarifying questions in your reply " +
-                "so I can answer them in Codex. Keep this turn to design and verification planning.\n\n" + brief;
+            var text = "Plan this ServiceNow Fluent app. " + DesignBrief.PlanningInstructions +
+                " Address each selected component.\n\n" + brief;
             var turn = await rpc.Call("turn/start", new
             {
                 threadId,

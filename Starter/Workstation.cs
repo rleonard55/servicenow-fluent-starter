@@ -301,7 +301,7 @@ internal static partial class Workstation
             .Select(item => KeyValuePair.Create(item.Key, item.Value?.DeepClone())));
         ManifestSection(manifest, "engines")["node"] = NodeVersion;
         if (authAlias is not null)
-            ManifestSection(manifest, "scripts")["deploy:dev"] = $"now-sdk install --auth {authAlias}";
+            ManifestSection(manifest, "scripts")["deploy:dev"] = $"npm run build && now-sdk install --auth {authAlias}";
         await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(ManifestFormat) + "\n", cancellationToken);
     }
 

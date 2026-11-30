@@ -3,6 +3,11 @@ namespace ServiceNowFluent;
 internal sealed record DesignBrief(string Prompt, IReadOnlyList<string> Components)
 {
     internal const string FileName = "DESIGN-BRIEF.md";
+    internal const string PlanningInstructions =
+        "Read AGENTS.md and propose an implementation and verification plan for review. " +
+        "Include SDK compatibility and target-instance prerequisites, actor permissions and workflow transitions, " +
+        "and the local build and focused ATF checks for the first DEV deployment. " +
+        "Identify activation or browser checks and ask clarifying questions before implementation.";
 
     internal bool HasContent => !string.IsNullOrWhiteSpace(Prompt) || Components.Count > 0;
 

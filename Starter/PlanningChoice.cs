@@ -15,7 +15,7 @@ internal enum Planner
 
 internal sealed record PlanningChoice(Planner Planner, string Name, string? Executable = null)
 {
-    private const string Prompt = "Read " + DesignBrief.FileName + " and AGENTS.md in this project and propose an implementation plan for review.";
+    private const string Prompt = "Read " + DesignBrief.FileName + " in this project. " + DesignBrief.PlanningInstructions;
     private const string EditorPrompt = "/plan " + Prompt;
 
     internal bool CanLaunch => Executable is not null;
