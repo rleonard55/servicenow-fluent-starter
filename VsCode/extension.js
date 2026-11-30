@@ -1,5 +1,6 @@
 const vscode = require('vscode');
 const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -112,18 +113,82 @@ async function startPlan(folder, prompt = fallbackPrompt) {
         return;
     }
 
-    await codex.activate();
-    await vscode.commands.executeCommand('chatgpt.openSidebar');
-    await vscode.commands.executeCommand('chatgpt.newChat');
-    // Older Codex extensions can still use the brief through the prompt.
-    try { await vscode.commands.executeCommand('chatgpt.addFileToThread', brief); } catch {}
-    await vscode.env.clipboard.writeText(prompt);
-    void vscode.window.showInformationMessage(
-        'Codex draft ready. Select Plan mode, then paste and send the prompt to start the conversation.',
-        'Copy prompt'
-    ).then(action => {
-        if (action === 'Copy prompt') return vscode.env.clipboard.writeText(prompt);
-    }).catch(() => {});
+    const project = folder.uri.fsPath;
+    if (runningPlans.has(project))
+        return;
+    runningPlans.add(project);
+    try {
+        await codex.activate();
+        planOutput ??= vscode.window.createOutputChannel('ServiceNow Fluent Plan');
+        planOutput.clear();
+        planOutput.show(true);
+        const thread = await vscode.window.withProgress({
+            location: vscode.ProgressLocation.Notification, title: 'Starting Codex in Plan mode', cancellable: true
+        }, (progress, token) => runPlan(project, codex, progress, token));
+        if (!thread)
+            return;
+        const uri = vscode.Uri.from({scheme: 'openai-codex', authority: 'route', path: '/local/' + thread});
+        try {
+            await vscode.commands.executeCommand('vscode.openWith', uri, 'chatgpt.conversationEditor', {preview: false});
+            planOutput.hide();
+        } catch {
+            vscode.window.showInformationMessage('Codex saved the planning conversation. Reopen it from Codex chat history.');
+        }
+    } catch (error) {
+        void vscode.window.showWarningMessage(`Could not start the Codex plan: ${error.message}`, 'Open draft')
+            .then(async action => {
+                if (action !== 'Open draft')
+                    return;
+                await vscode.commands.executeCommand('chatgpt.openSidebar');
+                await vscode.commands.executeCommand('chatgpt.newChat');
+                await vscode.env.clipboard.writeText(prompt);
+                vscode.window.showInformationMessage('Select Plan mode, then paste and send the copied planning prompt.');
+            }).catch(() => {
+                vscode.window.showInformationMessage('Open a new Codex chat in Plan mode and ask it to read DESIGN-BRIEF.md.');
+            });
+    } finally {
+        runningPlans.delete(project);
+    }
+}
+
+
+const runningPlans = new Set();
+let planOutput;
+
+function runPlan(project, codex, progress, token) {
+    if (token.isCancellationRequested)
+        return Promise.resolve();
+    const localData = process.env.LOCALAPPDATA;
+    if (!localData)
+        return Promise.reject(new Error('The Starter is unavailable on this computer.'));
+    const executable = path.join(localData, 'Programs', 'ServiceNow Fluent Starter', 'ServiceNowFluent.exe');
+    const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+    const bundle = path.join(codex.extensionPath, 'bin', 'windows-' + arch, 'codex.exe');
+    return new Promise((resolve, reject) => {
+        let thread, failure;
+        const child = spawn(executable, ['--start-codex-plan', project, bundle], {
+            cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
+        });
+        const lines = createInterface({input: child.stdout, crlfDelay: Infinity});
+        const cancellation = token.onCancellationRequested(() => child.stdin.end('cancel\n'));
+        child.stdin.on('error', () => {});
+        lines.on('line', line => {
+            let event;
+            try { event = JSON.parse(line); } catch { return; }
+            if (typeof event.progress === 'string') progress.report({message: event.progress});
+            if (typeof event.delta === 'string') planOutput.append(event.delta);
+            if (typeof event.error === 'string') failure = event.error;
+            if (typeof event.thread === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.thread))
+                thread = event.thread;
+        });
+        child.once('error', reject);
+        child.once('close', code => {
+            cancellation.dispose();
+            if (token.isCancellationRequested) resolve();
+            else if (code === 0 && thread) resolve(thread);
+            else reject(new Error(failure || 'The installed Starter could not start planning. Update the Starter and try again.'));
+        });
+    });
 }
 
 async function openPendingCodexChat() {

@@ -306,7 +306,7 @@ internal sealed partial class Wizard : Form
                 string? designResult = null;
                 if (planInVsCode)
                 {
-                    designResult = planningChoice.CopyEditorPrompt(nativeCodex: true);
+                    designResult = "VS Code will start the plan and open the Codex conversation after the first response.";
                     await Run("Open the design brief in VS Code", async (progress, token) =>
                     {
                         await File.WriteAllTextAsync(Path.Combine(folder, ".git", DesignBrief.VsCodeHandoffFileName), PlanningChoice.Prompt, token);

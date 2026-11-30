@@ -12,6 +12,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--start-codex-plan", var project, var bundledCodex])
+        {
+            Environment.ExitCode = CodexPlan.RunEditorHandoff(project, bundledCodex).GetAwaiter().GetResult();
+            return;
+        }
+
         var operation = "Start the wizard";
         var step = "Initialize the Windows interface";
         try
