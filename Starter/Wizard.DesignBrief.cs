@@ -145,14 +145,14 @@ internal sealed partial class Wizard
         return answer == DialogResult.OK;
     }
 
-    private async Task<string> FinishDesign(string folder)
+    private async Task<string> FinishDesign(string folder, ProjectDestination destination)
     {
         if (planningChoice.Planner == Planner.SaveBrief)
             return "Saved the design brief locally.";
         if (!planningChoice.CanLaunch)
             return planningChoice.CopyEditorPrompt();
         if (planningChoice.Planner == Planner.Codex)
-            return await PlanProjectInCodex(planningChoice.Executable!, folder);
+            return await PlanProjectInCodex(planningChoice.Executable!, folder, destination);
 
         var launched = await Run($"Start planning in {planningChoice.Name}", async (progress, token) =>
         {
@@ -163,20 +163,17 @@ internal sealed partial class Wizard
             : $"Saved the design brief locally. In {planningChoice.Name}, run /plan and ask it to read {DesignBrief.FileName}.";
     }
 
-    private async Task<string> PlanProjectInCodex(string executable, string folder)
+    private async Task<string> PlanProjectInCodex(string executable, string folder, ProjectDestination destination)
     {
         const string recovery = "Open the project in Codex, select Plan mode, and ask it to use " + DesignBrief.FileName + ".";
         Guid thread = default;
         var planned = await Run("Start Codex planning", async (progress, token) =>
         {
-
             thread = await CodexPlan.Start(executable, folder, progress, token);
         }, cancelLabel: "Cancel planning");
 
         if (!planned)
             return "The design brief is saved locally. " + recovery;
-        return CodexPlan.TryOpenConversation(thread)
-            ? "Opened the design conversation in Codex."
-            : $"The design conversation is saved in Codex. Resume it with codex resume {thread:D}.";
+        return CodexPlan.Handoff(thread, destination);
     }
 }

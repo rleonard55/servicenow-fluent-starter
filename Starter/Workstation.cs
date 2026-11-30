@@ -187,12 +187,12 @@ internal static partial class Workstation
 
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
         Connection connection, string? repoName, ProjectDestination destination, DesignBrief brief, IProgress<OperationProgress> progress,
-        CancellationToken cancellationToken, EditorHandoff? editorHandoff = null)
+        CancellationToken cancellationToken, EditorHandoff? editorHandoff = null, bool deferEditorOpen = false)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
-        var steps = new ProgressSteps(progress, repoName is null ? 6 : 8);
+        var steps = new ProgressSteps(progress, (repoName is null ? 6 : 8) - (deferEditorOpen ? 1 : 0));
         steps.Next("Checking the project tools…");
         await EnsureTools(steps.Update, project: true, github: repoName is not null, cancellationToken: cancellationToken);
         await EnsureSdk(steps.Update, cancellationToken);
@@ -248,7 +248,7 @@ internal static partial class Workstation
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return OpenProject(project, package, destination, steps, editorHandoff);
+        return deferEditorOpen ? $"Created {package}." : OpenProject(project, package, destination, editorHandoff, steps.Next);
     }
 
     internal static async Task PrepareProjectDependencies(IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
@@ -368,13 +368,14 @@ internal static partial class Workstation
         _ => null
     };
 
-    private static string OpenProject(string project, string package, ProjectDestination destination, ProgressSteps steps, EditorHandoff? editorHandoff)
+    internal static string OpenProject(string project, string package, ProjectDestination destination,
+        EditorHandoff? editorHandoff, Action<string> report)
     {
         try
         {
             if (editorHandoff?.Editor == destination)
             {
-                steps.Next("Preparing to open the project in the current editor window…");
+                report("Preparing to open the project in the current editor window…");
                 File.WriteAllText(editorHandoff.ResultFile, project);
                 return $"Created {package}. Close the wizard to open it in this {DestinationName(destination)} window.";
             }
@@ -382,14 +383,14 @@ internal static partial class Workstation
             var editorName = DestinationName(destination);
             if (editor is null)
             {
-                steps.Next("Opening the project folder…");
+                report("Opening the project folder…");
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(project) { UseShellExecute = true })?.Dispose();
                 return destination == ProjectDestination.Folder
                     ? $"Created {package} and opened its folder."
                     : $"Created {package} and opened its folder. {editorName} was unavailable.";
             }
 
-            steps.Next($"Opening the project in {editorName}…");
+            report($"Opening the project in {editorName}…");
             var start = new System.Diagnostics.ProcessStartInfo(editor) { UseShellExecute = false };
             start.ArgumentList.Add(project);
             start.Environment["PATH"] = ToolPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");

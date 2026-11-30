@@ -142,28 +142,53 @@ internal static partial class CodexPlan
         }
         finally
         {
+            var remainingOutput = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             if (turnCompleted)
             {
-                // Give Codex time to flush its saved thread before the desktop opens it.
+                // EOF lets the dedicated server flush the transcript and release the chat.
                 try
                 {
                     process.StandardInput.Close();
-                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                    await WaitForServerExit(process);
                 }
-                catch (Exception error) when (error is IOException or TimeoutException) { }
+                catch (IOException) { }
             }
+
             try
             {
                 if (!process.HasExited)
+                {
                     process.Kill(entireProcessTree: true);
+                    await WaitForServerExit(process);
+                }
             }
             catch (Exception error) when (error is Win32Exception or InvalidOperationException) { }
-            try { await drain.WaitAsync(TimeSpan.FromSeconds(2)); }
+
+            try { await Task.WhenAll(drain, remainingOutput).WaitAsync(TimeSpan.FromSeconds(2)); }
             catch (Exception error) when (error is IOException or TimeoutException) { }
+            if (turnCompleted && !process.HasExited)
+                throw new InvalidOperationException("Codex saved the planning response, but its server has not released the conversation.");
         }
     }
 
-    internal static bool TryOpenConversation(Guid thread)
+    private static async Task WaitForServerExit(Process process)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+    }
+
+    internal static string Handoff(Guid thread, ProjectDestination destination)
+    {
+        if (destination == ProjectDestination.VsCode)
+            return "Saved the planning conversation. In VS Code, open Codex chat history to continue.";
+
+        return TryOpenConversation(thread)
+            ? "Opened the design conversation in Codex."
+            : $"The design conversation is saved in Codex. Resume it with codex resume {thread:D}.";
+    }
+
+    private static bool TryOpenConversation(Guid thread)
     {
         try
         {

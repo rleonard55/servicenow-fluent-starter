@@ -272,20 +272,38 @@ internal sealed partial class Wizard : Form
             if (!ValidateProject() || connection is null || !EditDesignBrief())
                 return;
             var destination = OpenDestination;
+            var projectName = package.Text;
+            var folder = Path.GetFullPath(Path.Combine(parent.Text, projectName));
+            var deferEditorOpen = destination == ProjectDestination.VsCode && designDraft.HasContent
+                && planningChoice.Planner == Planner.Codex;
             string result = "";
             if (await Run("Create Fluent project", async (progress, cancellationToken) =>
             {
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, MakeScope(connection.ScopePrefix, package.Text),
-                    parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff);
+                    parent.Text, connection, RepositoryName, destination, designDraft, progress, cancellationToken, editorHandoff, deferEditorOpen);
             }))
             {
                 preferences = new(parent.Text, SelectedRepositoryMode, destination,
                     designDraft.HasContent ? planningChoice.Planner : preferences.Planning);
-                if (!preferences.TrySave())
+                var preferencesSaved = preferences.TrySave();
+                var designResult = designDraft.HasContent ? await FinishDesign(folder, destination) : null;
+                if (IsDisposed)
+                    return;
+                if (deferEditorOpen)
+                {
+                    await Run("Open the project in VS Code", (progress, token) =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        result = Workstation.OpenProject(folder, projectName, destination, editorHandoff,
+                            status => progress.Report(new(1, 1, status)));
+                        return Task.CompletedTask;
+                    });
+                }
+                if (designResult is not null)
+                    result += "\n\n" + designResult;
+                if (!preferencesSaved)
                     result += "\n\nThe wizard could not save your preferences.";
-                if (designDraft.HasContent)
-                    result += "\n\n" + await FinishDesign(Path.GetFullPath(Path.Combine(parent.Text, package.Text)));
-                if (!IsDisposed)
+                if (!IsDisposed && !closeAfterCancellation)
                     ShowCompletion(result);
             }
         };
