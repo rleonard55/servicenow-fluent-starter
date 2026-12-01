@@ -75,6 +75,8 @@ node --test Tests/scaffolding.test.cjs
 
 These tests block network connections, compare every scaffold file with the pinned CLI output except for the fresh app ID, verify independent identities, and check rejection of invalid package names. They do not install dependencies, build, or deploy an app.
 
+For timings of each local creation stage, use the opt-in [creation benchmark](Tests/CreationBenchmark/README.md). See the [v0.1.28 measurements and streamlining priorities](docs/benchmarks/2026-12-01-v0.1.28-creation.md) for cold, prepared, npm fallback, and project-location comparisons.
+
 ## Test editor command registration
 
 On Windows with the .NET 10 SDK, run:
