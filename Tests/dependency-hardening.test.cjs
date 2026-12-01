@@ -24,7 +24,7 @@ function check(name, operation) {
 check('graph excludes the reported versions while preserving the legacy matcher API', () => {
     const lock = req('./package-lock.json');
     const semver = req('semver');
-    const affected = { glob: '>=9 <14.0.6', minimatch: '>=7 <11.0.1', 'fast-xml-parser': '<=5.11.2' };
+    const affected = { glob: '>=9 <14.0.6', minimatch: '>=7 <11.0.8', 'fast-xml-parser': '<=5.11.2' };
     for (const [location, value] of Object.entries(lock.packages)) {
         const name = location.split('/').pop();
         if (affected[name]) assert.equal(semver.satisfies(value.version, affected[name]), false, location);
@@ -39,6 +39,35 @@ check('minimatch rejects amplified patterns within its configured limit', () => 
     const { Minimatch } = fromCommon('minimatch');
     const payload = Array.from({ length: 14 }, (_, i) => `**/../x${i}/y${i}`).join('/');
     assert.throws(() => new Minimatch(payload, { optimizationLevel: 2, braceExpandMax: 1000 }), RangeError);
+});
+
+check('minimatch escaped literals cannot become negation, comments, or wildcards', () => {
+    const fromCommon = require('node:module').createRequire(req.resolve('@ts-morph/common'));
+    const { minimatch, escape } = fromCommon('minimatch');
+    for (const platform of ['linux', 'win32']) {
+        for (const windowsPathsNoEscape of [false, true]) {
+            const options = { platform, windowsPathsNoEscape };
+            for (const literal of ['!secret.txt', '#notes.md', 'report*.xml', 'report[1].xml']) {
+                const pattern = escape(literal, options);
+                assert.equal(minimatch(literal, pattern, options), true, literal);
+                assert.equal(minimatch('unrelated.xml', pattern, options), false, literal);
+            }
+        }
+    }
+    // A literal backslash is a POSIX filename character; Windows treats it as a separator.
+    const options = { platform: 'linux' };
+    const pattern = escape('x\\*') + '.{js,ts}';
+    assert.equal(minimatch('x\\*.js', pattern, options), true);
+    assert.equal(minimatch('xanything.js', pattern, options), false);
+});
+
+check('minimatch wildcard compilation stays bounded for long paths', () => {
+    const fromCommon = require('node:module').createRequire(req.resolve('@ts-morph/common'));
+    const { Minimatch } = fromCommon('minimatch');
+    const matcher = new Minimatch(Array(30000).fill('*').join('/'));
+    assert.equal(matcher.set.length, 1);
+    assert.equal(matcher.set[0].length, 30000);
+    assert.equal(new Minimatch('src/**/*.ts').match('src/app.ts'), true);
 });
 
 check('glob enforces the bound for ignore patterns', () => {
