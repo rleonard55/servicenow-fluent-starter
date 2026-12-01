@@ -199,7 +199,7 @@ internal static partial class Workstation
     internal static async Task<string> CreateProject(string name, string package, string scope, string parent,
         Connection connection, string? repoName, ProjectDestination destination, DesignBrief brief, IProgress<OperationProgress> progress,
         CancellationToken cancellationToken, EditorHandoff? editorHandoff = null, bool deferEditorOpen = false,
-        InstanceApp? existingApp = null, bool convertMetadata = false)
+        InstanceApp? existingApp = null, bool convertMetadata = false, ScaffoldWorker? scaffoldWorker = null)
     {
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
@@ -229,7 +229,10 @@ internal static partial class Workstation
             if (existingApp is null)
             {
                 steps.Next("Scaffolding the Fluent project…");
-                await ScaffoldProject(project, name, package, scope, connection.Alias, cancellationToken);
+                if (scaffoldWorker is null)
+                    await ScaffoldProject(project, name, package, scope, connection.Alias, cancellationToken);
+                else
+                    await ScaffoldProjectUsingWorker(project, name, package, scope, connection.Alias, scaffoldWorker, cancellationToken);
             }
             else
             {
@@ -304,6 +307,10 @@ internal static partial class Workstation
                 ?? throw new InvalidOperationException("The bundled base manifest does not support dependency caching.");
             if (!cache.HasRequiredEntries())
             {
+                await DownloadDependencies(steps.Update, cancellationToken);
+            }
+            if (!cache.HasRequiredEntries())
+            {
                 steps.Update("Installing locked dependencies for new projects…");
                 if (!await DependencyRecipe.WriteLock(staging, cancellationToken))
                     throw new InvalidDataException("The bundled dependency recipe could not be applied.");
@@ -323,12 +330,47 @@ internal static partial class Workstation
         }
     }
 
-    internal static async Task PrepareAvailableDependencies(CancellationToken cancellationToken)
+    internal static async Task<bool> PrepareAvailableDependencies(CancellationToken cancellationToken, Action<int>? reportProgress = null)
     {
         // Background preparation uses existing local files only: no SDK initialization, npm, or network.
         var cache = ProjectDependencyCache.ForRecipe(Tools);
-        if (cache.HasRequiredEntries())
-            await cache.Prepare(cancellationToken);
+        return cache.HasRequiredEntries() && await cache.Prepare(cancellationToken, reportProgress);
+    }
+
+    internal static ScaffoldWorker CreateScaffoldWorker()
+    {
+        using var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("scaffold-project.cjs")!;
+        using var reader = new StreamReader(source);
+        return new(Node, SdkEntry, SdkVersion, Tools, reader.ReadToEnd(), ToolPath);
+    }
+
+    internal static async Task<bool> WarmAvailableScaffold(ScaffoldWorker worker, CancellationToken cancellationToken)
+    {
+        if (!NodePresent || !File.Exists(SdkEntry)) return false;
+        await worker.Warm(cancellationToken);
+        return true;
+    }
+
+    private static async Task ScaffoldProjectUsingWorker(string project, string name, string package, string scope,
+        string authAlias, ScaffoldWorker worker, CancellationToken cancellationToken)
+    {
+        await worker.Create(project, name, package, scope, cancellationToken);
+        await PinProjectDependencies(project, authAlias, cancellationToken);
+    }
+
+    private static async Task<bool> DownloadDependencies(Action<string> report, CancellationToken cancellationToken)
+    {
+        var version = Assembly.GetExecutingAssembly().GetName().Version!;
+        using var client = ReleaseUpdater.CreateClient(version);
+        try { return await new DependencyArtifact(client, Tools, version).Stage(report, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or OperationCanceledException)
+        {
+            var failure = new FailureReport("Download pinned project dependencies", "Verify release dependency asset", error);
+            System.Diagnostics.Trace.TraceWarning(failure.Summary);
+            report("Prebuilt dependencies unavailable. Installing the locked dependency graph…");
+            return false;
+        }
     }
 
     private static readonly JsonSerializerOptions ManifestFormat = new() { WriteIndented = true };
@@ -358,6 +400,7 @@ internal static partial class Workstation
         ManifestSection(manifest, "engines")["node"] = NodeVersion;
         if (authAlias is not null)
             ManifestSection(manifest, "scripts")["deploy:dev"] = $"npm run build && now-sdk install --auth {authAlias}";
+        DependencyRecipe.ApplyReviewedOverrides(manifest);
         await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(ManifestFormat) + "\n", cancellationToken);
     }
 
@@ -392,6 +435,8 @@ internal static partial class Workstation
     {
         steps.Next("Checking for cached project dependencies…");
         var cache = ProjectDependencyCache.ForProject(project, Tools, useRecipe);
+        if (cache is { UsesFrozenRecipe: true, IsAvailable: false })
+            await DownloadDependencies(steps.Update, cancellationToken);
         if (cache is { IsAvailable: true })
         {
             steps.Update("Restoring project dependencies from the local cache…");

@@ -29,6 +29,17 @@ internal sealed partial class Wizard : Form
     private readonly Button back = Button("Back");
     private readonly Button create = Button("Continue to design", primary: true);
     private readonly Button import = Button("Import from ServiceNow…");
+    private readonly Label preparationStatus = new()
+    {
+        AutoSize = true, MaximumSize = new Size(480, 0), Text = "Checking local project preparation…",
+        AccessibleName = "Project preparation status", UseMnemonic = false
+    };
+    private readonly ScaffoldWorker scaffoldWorker = Workstation.CreateScaffoldWorker();
+    private DependencyReadiness dependencyReadiness = DependencyReadiness.Checking;
+    private int? preparationPercent;
+    private bool? scaffoldWarm;
+    private bool preparationStopped;
+    private bool scaffoldCompleted;
     private readonly TableLayoutPanel footer = new()
     {
         Dock = DockStyle.Bottom, Visible = false, ColumnCount = 2, RowCount = 2, Padding = new Padding(16, 5, 16, 9)
@@ -123,6 +134,7 @@ internal sealed partial class Wizard : Form
         BuildCompletion();
         FormClosing += async (_, e) =>
         {
+            if (preparationStopped) return;
             dependencyPreparationCancellation.Cancel();
             if (busy)
             {
@@ -133,22 +145,28 @@ internal sealed partial class Wizard : Form
             else
             {
                 instanceLookup?.Cancel();
-                if (!dependencyPreparation.IsCompleted)
-                {
-                    e.Cancel = true;
-                    if (waitingForDependencyPreparation) return;
-                    waitingForDependencyPreparation = true;
-                    Text = "ServiceNow Fluent Starter — closing…";
-                    close.Text = "Closing…";
-                    close.Enabled = false;
-                    await dependencyPreparation;
-                    if (!IsDisposed) BeginInvoke((Action)Close);
-                }
+                e.Cancel = true;
+                if (waitingForDependencyPreparation) return;
+                waitingForDependencyPreparation = true;
+                Text = "ServiceNow Fluent Starter — closing…";
+                close.Text = "Closing…";
+                close.Enabled = false;
+                await dependencyPreparation;
+                await scaffoldWorker.DisposeAsync();
+                preparationStopped = true;
+                if (!IsDisposed) BeginInvoke((Action)Close);
             }
         };
         FormClosed += (_, _) => dependencyPreparationCancellation.Dispose();
         Shown += (_, _) =>
         {
+            IProgress<bool> availability = new Progress<bool>(value =>
+            {
+                if (IsDisposed || waitingForDependencyPreparation) return;
+                scaffoldWarm = value && scaffoldWorker.IsReady;
+                RenderPreparationStatus();
+            });
+            scaffoldWorker.AvailabilityChanged += availability.Report;
             StartDependencyPreparation();
             if (connection is null)
                 _ = OpenConnections();
@@ -161,18 +179,79 @@ internal sealed partial class Wizard : Form
     private void StartDependencyPreparation()
     {
         if (!dependencyPreparation.IsCompleted || dependencyPreparationCancellation.IsCancellationRequested) return;
+        IProgress<(DependencyReadiness State, int? Percent)> updates = new Progress<(DependencyReadiness State, int? Percent)>(value =>
+        {
+            if (IsDisposed || dependencyPreparationCancellation.IsCancellationRequested) return;
+            SetPreparationStatus(value.State, value.Percent);
+        });
+        IProgress<bool> toolsReady = new Progress<bool>(value =>
+        {
+            if (IsDisposed || dependencyPreparationCancellation.IsCancellationRequested) return;
+            scaffoldWarm = value && scaffoldWorker.IsReady;
+            RenderPreparationStatus();
+        });
+        SetPreparationStatus(DependencyReadiness.Checking, null);
         dependencyPreparation = Task.Run(async () =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(dependencyPreparationCancellation.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            try { await Workstation.PrepareAvailableDependencies(timeout.Token); }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
-            catch (Exception error)
+            async Task Dependencies()
             {
-                var report = new FailureReport("Prepare local dependencies", "Prepare the next project's dependencies", error);
-                Trace.TraceWarning(report.Summary);
+                try
+                {
+                    if (!ProjectDependencyCache.ForRecipe(Workstation.Tools).HasRequiredEntries())
+                    {
+                        updates.Report((DependencyReadiness.Missing, null));
+                        return;
+                    }
+                    updates.Report((DependencyReadiness.Preparing, 0));
+                    var ready = await Workstation.PrepareAvailableDependencies(timeout.Token,
+                        percent => updates.Report((DependencyReadiness.Preparing, percent)));
+                    updates.Report((ready ? DependencyReadiness.Ready : DependencyReadiness.Failed, null));
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { updates.Report((DependencyReadiness.Cancelled, null)); }
+                catch (Exception error)
+                {
+                    var report = new FailureReport("Prepare local dependencies", "Prepare the next project's dependencies", error);
+                    Trace.TraceWarning(report.Summary);
+                    updates.Report((DependencyReadiness.Failed, null));
+                }
             }
+            async Task Scaffold()
+            {
+                if (scaffoldCompleted) return;
+                try { toolsReady.Report(await Workstation.WarmAvailableScaffold(scaffoldWorker, timeout.Token)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested || scaffoldCompleted) { }
+                catch (Exception error)
+                {
+                    var report = new FailureReport("Warm project tools", "Load the local SDK", error);
+                    Trace.TraceWarning(report.Summary);
+                    toolsReady.Report(false);
+                }
+            }
+            await Task.WhenAll(Dependencies(), Scaffold());
         });
+    }
+
+    private void SetPreparationStatus(DependencyReadiness state, int? percent)
+    {
+        dependencyReadiness = state;
+        preparationPercent = percent;
+        RenderPreparationStatus();
+    }
+
+    private void RenderPreparationStatus()
+    {
+        preparationStatus.Text = dependencyReadiness switch
+        {
+            DependencyReadiness.Preparing => "Preparing dependencies…" + (preparationPercent is int value ? $" {value}%" : ""),
+            DependencyReadiness.Ready when scaffoldWarm == true => "Dependencies and project tools are ready.",
+            DependencyReadiness.Ready => "Dependencies are ready. Project tools load during creation.",
+            DependencyReadiness.Missing => "The first project needs dependency setup.",
+            DependencyReadiness.Failed => "Dependency preparation could not finish. Creation will retry.",
+            DependencyReadiness.Cancelled => "Preparation cancelled. You can retry creation.",
+            _ => "Checking local project preparation…"
+        };
     }
 
     internal void EnableUpdateChecks(Action check)
@@ -242,7 +321,7 @@ internal sealed partial class Wizard : Form
 
     private void BuildProject()
     {
-        var layout = BuildLayout(project, 8);
+        var layout = BuildLayout(project, 9);
         layout.Padding = new Padding(16, 7, 16, 14);
         var linkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : Accent;
         var currentInstance = new LinkLabel
@@ -305,6 +384,7 @@ internal sealed partial class Wizard : Form
         openAfterCreation.SelectedItem = openAfterCreation.Items.OfType<OpenChoice>()
             .FirstOrDefault(choice => choice.Destination == preferences.Editor) ?? openAfterCreation.Items[0];
         layout.Controls.Add(Field("Open project in", openAfterCreation));
+        layout.Controls.Add(preparationStatus);
         layout.Controls.Add(Actions(create, import));
         import.Click += async (_, _) =>
         {
@@ -333,7 +413,9 @@ internal sealed partial class Wizard : Form
                 var scope = selectedApp?.App.Scope ?? MakeScope(connection.ScopePrefix, package.Text);
                 result = await Workstation.CreateProject(appName.Text.Trim(), package.Text, scope,
                     parent.Text, connection, RepositoryName, destination, brief, progress, cancellationToken, editorHandoff,
-                    planInVsCode, selectedApp?.App, selectedApp?.ConvertMetadata == true);
+                    planInVsCode, selectedApp?.App, selectedApp?.ConvertMetadata == true, scaffoldWorker);
+                scaffoldCompleted = true;
+                await scaffoldWorker.DisposeAsync();
             }))
             {
                 preferences = new(parent.Text, SelectedRepositoryMode, destination,
@@ -626,6 +708,9 @@ internal sealed partial class Wizard : Form
             {
                 dependencyPreparationCancellation.Cancel();
                 await dependencyPreparation;
+                if (!scaffoldCompleted) await scaffoldWorker.Reset();
+                scaffoldWarm = false;
+                SetPreparationStatus(DependencyReadiness.Cancelled, null);
             }
             busy = false;
             currentOperation = null;

@@ -19,6 +19,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("save and restore round trip", SaveRoundTrip),
     ("canonical manifest identity", CanonicalIdentity),
     ("frozen recipe lockfile", FrozenRecipe),
+    ("reviewed patches apply only to the unchanged base scaffold", ReviewedOverrides),
     ("prepared restore skips extraction", PreparedRestore),
     ("prepared cancellation removes staging", PreparedCancellation),
     ("concurrent consumers get independent dependencies", ConcurrentConsumers),
@@ -28,7 +29,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("changed archive invalidates prepared dependencies", ChangedArchive),
     ("publication conflict leaves project untouched", PublicationConflict),
     ("frozen recipe rejects an unrelated archive", RejectUnrelatedArchive)
-};
+}.Concat(DependencyArtifactTests.Cases).ToArray();
 var failures = 0;
 foreach (var (name, run) in cases)
 {
@@ -220,6 +221,30 @@ static Task CanonicalIdentity()
     File.WriteAllText(path, reordered.ToJsonString());
     Require(ProjectDependencyCache.ForProject(fixture.Project, fixture.Tools) is { IsAvailable: true },
         "JSON property ordering changed cache identity.");
+    return Task.CompletedTask;
+}
+
+static Task ReviewedOverrides()
+{
+    var scaffold = DependencyRecipe.Manifest;
+    scaffold.Remove("overrides");
+    scaffold["name"] = "fresh-app";
+    scaffold["scripts"]!["deploy:dev"] = "npm run build && now-sdk install --auth fixture";
+    DependencyRecipe.ApplyReviewedOverrides(scaffold);
+    Require(DependencyRecipe.Matches(scaffold), "Fresh scaffold missed the reviewed graph.");
+    Require(scaffold["devDependencies"]!["@servicenow/sdk"]!.GetValue<string>() == "4.14.3", "SDK version changed.");
+    foreach (var customize in new Action<JsonObject>[] {
+        value => value["devDependencies"]!["example"] = "1.0.0",
+        value => value["overrides"] = new JsonObject { ["joi"] = "user-choice" }
+    })
+    {
+        var custom = DependencyRecipe.Manifest;
+        custom.Remove("overrides");
+        customize(custom);
+        var before = custom.ToJsonString();
+        DependencyRecipe.ApplyReviewedOverrides(custom);
+        Require(custom.ToJsonString() == before, "Custom manifest was rewritten.");
+    }
     return Task.CompletedTask;
 }
 

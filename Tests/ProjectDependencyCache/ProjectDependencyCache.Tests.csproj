@@ -9,6 +9,7 @@
     <Compile Include="../../Starter/ProjectDependencyCache.cs" Link="ProjectDependencyCache.cs" />
     <Compile Include="../../Starter/ProjectDependencyCache.Prepared.cs" Link="ProjectDependencyCache.Prepared.cs" />
     <Compile Include="../../Starter/DependencyRecipe.cs" Link="DependencyRecipe.cs" />
+    <Compile Include="../../Starter/DependencyArtifact.cs" Link="DependencyArtifact.cs" />
     <EmbeddedResource Include="../../Starter/Dependencies/base.package.json" LogicalName="Dependencies.base.package.json" />
     <EmbeddedResource Include="../../Starter/Dependencies/base.package-lock.json" LogicalName="Dependencies.base.package-lock.json" />
     <EmbeddedResource Include="../../Starter/scaffold-project.cjs" LogicalName="scaffold-project.cjs" />

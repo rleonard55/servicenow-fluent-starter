@@ -14,15 +14,17 @@ Select **Continue to design** to add an optional description or choose component
 
 Sign in to the planning agent you choose to use its automatic handoff. During automatic Codex planning in VS Code, unresolved design decisions appear as choice or text prompts. Choose an answer or select **Write an answer…** to provide your own. Cancelling a question cancels planning without choosing a default. The starter pauses its response timeout while you answer. These answers clarify the design; implementation and deployment still require explicit approval. When you provide design details, the wizard saves `DESIGN-BRIEF.md` locally and excludes it from Git. If planning is cancelled or the agent is unavailable, open the project in your agent, select Plan mode, and ask it to use the brief.
 
-The installer prepares a local cache of the pinned project dependencies. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`.
+The installer prepares a local cache of the pinned project dependencies. When the matching starter release includes a recipe-specific dependency ZIP, setup verifies its GitHub SHA-256 digest, size, paths, and frozen lockfile before using it. An absent or rejected download falls back to pinned `npm ci`. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`. See [dependency asset preparation](Tools/DependencyArtifact/README.md) before publishing this optional asset.
 
 The standard base scaffold uses a bundled, tested dependency lockfile. A cache miss installs that graph with `npm ci`; dependency mismatches fail rather than silently changing the graph. Canonical cache keys ignore JSON property ordering. Custom manifests, project npm configuration, and imported apps retain their normal setup path. See [the dependency recipe](Starter/Dependencies/README.md) for version and update instructions.
 
 On the same drive, dependencies are extracted beside the local cache before being moved into the project, keeping temporary extraction work outside synced project folders. Projects on another drive use staging beside the project. Dependency restore or installation finishes before Git commit and editor handoff.
 
-While the wizard is open, it can prepare one dependency folder from the existing local archive without running npm or accessing the network. On the same drive, project creation consumes that prepared folder instead of extracting again. Preparation is replenished after successful creation and cancelled when setup is cancelled or the wizard closes; closing waits for cleanup. This moves preparation ahead of Create rather than removing its cost. The prepared folder uses approximately 300 MB of additional disk space with the current recipe. Each project receives independent files and a personalized lockfile. New apps retain fresh SDK-generated identities; imports preserve the selected app's identity.
+While the wizard is open, it can prepare one dependency folder from the existing local archive without running npm or accessing the network. The project screen shows preparation progress, readiness, or the need for first-project setup. On the same drive, project creation consumes that prepared folder instead of extracting again. Preparation is replenished after successful creation and cancelled when setup is cancelled or the wizard closes; closing waits for cleanup. This moves preparation ahead of Create rather than removing its cost. The prepared folder uses approximately 300 MB of additional disk space with the current recipe. Each project receives independent files and a personalized lockfile. New apps retain fresh SDK-generated identities; imports preserve the selected app's identity.
 
 New projects use the pinned SDK's `ProjectFactory` API and bundled base template directly. This avoids the CLI's SDK update check, unrelated template-package availability checks, and repeated ServiceNow prefix lookup during scaffolding. Connection setup still establishes the company prefix. Scaffolding validates the generated app identity and package configuration, then restores dependencies. It does not build the empty scaffold before committing or opening the project. Run `npm run build` after implementation; deployment scripts still build and reject scaffold-only output. Imports continue to require a successful local build before creation finishes.
+
+If Node and the SDK are already installed, the wizard loads the SDK in one local helper while you enter project details. Each request creates a fresh app identity in an empty folder. The helper stops after successful creation, setup cancellation, wizard close, ten idle minutes, or 32 requests. Failed submitted requests are never automatically retried because they may have written files. Startup and requests have a 45-second timeout. The measured helper working set was about 210 MiB; this trades temporary memory for faster scaffolding. See [the implementation measurements](docs/benchmarks/2026-12-01-creation-improvements.md).
 
 Missing Node.js, Git, and GitHub CLI downloads run concurrently when needed, with each download still verified against its SHA-256 checksum. Setup waits for all installers to stop after cancellation or failure.
 
@@ -53,10 +55,11 @@ Attach `dist/Install-ServiceNowFluent.exe` to a stable GitHub release. The tag m
 ```text
 dotnet run --project Tests/ToolSetup/ToolSetup.Tests.csproj
 dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj
+dotnet run --project Tests/ScaffoldWorker/ScaffoldWorker.Tests.csproj
 dotnet run --project Tests/WizardLifecycle/WizardLifecycle.Tests.csproj
 ```
 
-These tests exercise concurrent installer coordination, dependency-cache restore, and wizard cancellation using isolated fixtures and invisible window handles. They cover prepared-folder claims, independent concurrent projects, frozen recipe validation, cancellation, failure cleanup, file integrity, progress, cache eligibility, and invalid archives. They do not download tools, run npm, or access ServiceNow.
+These tests exercise concurrent installer coordination, dependency-cache restore, helper process lifecycle, and wizard cancellation using isolated fixtures and invisible window handles. They cover prepared-folder claims, independent concurrent projects, frozen recipe validation, verified release downloads through an HTTP fixture, cancellation, failure cleanup, file integrity, progress, cache eligibility, invalid archives, and custom-manifest preservation. They do not download tools, run npm, or access ServiceNow.
 
 To measure real SDK setup, opt into the benchmark using an existing dependency ZIP, the pinned Node executable, the installed SDK entry point, and a disposable project parent:
 
@@ -73,7 +76,7 @@ $env:FLUENT_TEST_SDK_ENTRY = '<sdk>/bin/index.js'
 node --test Tests/scaffolding.test.cjs
 ```
 
-These tests block network connections, compare every scaffold file with the pinned CLI output except for the fresh app ID, verify independent identities, and check rejection of invalid package names. They do not install dependencies, build, or deploy an app.
+These tests check offline generation, compare every scaffold file with the pinned CLI output except for the fresh app ID, verify independent identities, and check rejection of invalid package names. They also exercise the real warmed helper and its refusal to overwrite an occupied folder. They do not install dependencies, build, or deploy an app.
 
 For timings of each local creation stage, use the opt-in [creation benchmark](Tests/CreationBenchmark/README.md). See the [v0.1.28 measurements and streamlining priorities](docs/benchmarks/2026-12-01-v0.1.28-creation.md) for cold, prepared, npm fallback, and project-location comparisons.
 

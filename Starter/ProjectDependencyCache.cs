@@ -15,6 +15,7 @@ internal sealed partial class ProjectDependencyCache(string project, string pack
     private static readonly JsonSerializerOptions LockFormat = new() { WriteIndented = true };
 
     private string SourceArchive => File.Exists(archivePath) ? archivePath : legacyArchivePath ?? archivePath;
+    internal string ArchivePath => archivePath;
     internal bool UsesFrozenRecipe => frozenRecipe;
     internal bool IsAvailable => File.Exists(SourceArchive) && (!frozenRecipe || HasRequiredEntries());
 

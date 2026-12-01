@@ -21,8 +21,8 @@ internal static class DependencyBenchmark
             var tools = Path.Combine(temporary, "tools");
             var archives = Path.Combine(tools, "project-dependencies-v1");
             Directory.CreateDirectory(archives);
-            // Preserve the legacy cache name so this also exercises compatibility with existing installations.
-            var archiveCopy = Path.Combine(archives, Path.GetFileName(sourceArchive));
+            // Release asset names differ from the cache's canonical local filename.
+            var archiveCopy = ProjectDependencyCache.ForRecipe(tools).ArchivePath;
             File.Copy(sourceArchive, archiveCopy);
             var npm = Path.Combine(Path.GetDirectoryName(node)!, "node_modules", "npm", "bin", "npm-cli.js");
             await RunNode(node, ["--version"], temporary, token);
@@ -96,6 +96,7 @@ internal static class DependencyBenchmark
         manifest["devDependencies"] = new JsonObject(manifest["devDependencies"]!.AsObject().OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone())));
         manifest["engines"] = new JsonObject { ["node"] = DependencyRecipe.NodeVersion };
+        DependencyRecipe.ApplyReviewedOverrides(manifest);
         await File.WriteAllTextAsync(path, manifest.ToJsonString(), token);
     }
 
@@ -105,6 +106,7 @@ internal static class DependencyBenchmark
             CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["PATH"] = Path.GetDirectoryName(node) + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        start.Environment["NO_TELEMETRY"] = "1";
         using var child = Process.Start(start)!;
         var output = child.StandardOutput.ReadToEndAsync(token);
         var error = child.StandardError.ReadToEndAsync(token);

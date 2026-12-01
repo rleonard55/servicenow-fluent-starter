@@ -7,13 +7,14 @@ using System.Text.Json.Nodes;
 // Opt-in real local stage benchmark. --npm additionally exercises a pinned npm
 // install and cache save. Never deploys, publishes a repo, or starts an editor/model.
 var npmMode = args.Length == 5 && args[4] == "--npm";
-if (args.Length != 4 && !npmMode)
+var warmMode = args.Length == 5 && args[4] == "--warm";
+if (args.Length != 4 && !npmMode && !warmMode)
 {
-    Console.Error.WriteLine("Usage: CreationBenchmark <released ServiceNowFluent.dll> <cache.zip> <project-parent> <report.json> [--npm]");
+    Console.Error.WriteLine("Usage: CreationBenchmark <ServiceNowFluent.dll> <cache.zip> <project-parent> <report.json> [--npm|--warm]");
     return 2;
 }
 
-var benchmark = new CreationBenchmark(args[0], args[1], args[2], args[3], npmMode);
+var benchmark = new CreationBenchmark(args[0], args[1], args[2], args[3], npmMode, warmMode);
 return await benchmark.Run();
 
 internal sealed class CreationBenchmark
@@ -29,13 +30,15 @@ internal sealed class CreationBenchmark
     private readonly string projects;
     private readonly bool npmMode;
     private readonly string projectLocation;
+    private readonly bool warmMode;
+    private object? worker;
     private readonly List<Measurement> measurements = [];
     private readonly List<object> verification = [];
     private readonly List<object> progress = [];
     private readonly CancellationTokenSource timeout = new(TimeSpan.FromMinutes(20));
     private string? failure;
 
-    internal CreationBenchmark(string assemblyPath, string sourceArchive, string parent, string reportPath, bool npmMode)
+    internal CreationBenchmark(string assemblyPath, string sourceArchive, string parent, string reportPath, bool npmMode, bool warmMode)
     {
         assembly = Assembly.LoadFrom(Path.GetFullPath(assemblyPath));
         workstation = assembly.GetType("ServiceNowFluent.Workstation", true)!;
@@ -43,6 +46,7 @@ internal sealed class CreationBenchmark
         this.sourceArchive = Path.GetFullPath(sourceArchive);
         this.reportPath = Path.GetFullPath(reportPath);
         this.npmMode = npmMode;
+        this.warmMode = warmMode;
         projectLocation = Path.GetFullPath(parent).Contains("OneDrive", StringComparison.OrdinalIgnoreCase) ? "OneDrive" : "local non-OneDrive path";
         var name = "fluent-creation-benchmark-" + Guid.NewGuid().ToString("N");
         temporary = OwnedChild(Path.GetTempPath(), name);
@@ -73,7 +77,20 @@ internal sealed class CreationBenchmark
             var tools = Path.Combine(temporary, "tools");
             var archives = Path.Combine(tools, "project-dependencies-v1");
             Directory.CreateDirectory(archives);
-            if (!npmMode) File.Copy(sourceArchive, Path.Combine(archives, Path.GetFileName(sourceArchive)));
+            if (!npmMode)
+            {
+                var recipe = Call(cacheType, "ForRecipe", null, tools)!;
+                var archive = (string?)cacheType.GetProperty("ArchivePath", Instance)?.GetValue(recipe)
+                    ?? Path.Combine(archives, Path.GetFileName(sourceArchive)); // Published v0.1.28 has no accessor.
+                File.Copy(sourceArchive, archive);
+            }
+            if (warmMode)
+            {
+                worker = Call(workstation, "CreateScaffoldWorker", null)!;
+                await Measure("background", "SDK startup outside Create", () => Invoke("WarmAvailableScaffold", worker, timeout.Token));
+                Check((bool)worker.GetType().GetProperty("IsReady", Instance)!.GetValue(worker)!, "SDK warmup did not complete.");
+                verification.Add(new { workerWorkingSetBytes = worker.GetType().GetProperty("WorkingSetBytes", Instance)!.GetValue(worker) });
+            }
             var ids = new HashSet<string>();
             string? preparedProject = null;
             foreach (var scenario in npmMode ? new[] { "no-project-cache" } : new[] { "cold-cache", "prepared-cache" })
@@ -92,8 +109,9 @@ internal sealed class CreationBenchmark
                 await Measure(scenario, "tool availability", () => Invoke("EnsureTools", status, true, false, timeout.Token));
                 await Measure(scenario, "SDK availability", () => Invoke("EnsureSdk", status, timeout.Token));
                 await Measure(scenario, "project directory", () => { Call(workstation, "CreateProjectDirectory", null, projects, project); return Task.CompletedTask; });
-                await Measure(scenario, "SDK scaffold and dependency pinning", () =>
-                    Invoke("ScaffoldProject", project, "Creation benchmark", package, "x_fluent_bench", "benchmark-local", timeout.Token));
+                await Measure(scenario, "SDK scaffold and dependency pinning", () => worker is null
+                    ? Invoke("ScaffoldProject", project, "Creation benchmark", package, "x_fluent_bench", "benchmark-local", timeout.Token)
+                    : Invoke("ScaffoldProjectUsingWorker", project, "Creation benchmark", package, "x_fluent_bench", "benchmark-local", worker, timeout.Token));
                 await Measure(scenario, "app instructions and design brief", async () =>
                 {
                     await using var source = assembly.GetManifestResourceStream("App-AGENTS.md")!;
@@ -212,6 +230,7 @@ internal sealed class CreationBenchmark
         }
         finally
         {
+            if (worker is IAsyncDisposable helper) await helper.DisposeAsync();
             var cleanup = Stopwatch.StartNew();
             // Only delete the exact unique children constructed and checked by OwnedChild.
             foreach (var directory in new[] { projects, temporary })
@@ -263,8 +282,9 @@ internal sealed class CreationBenchmark
     {
         version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
         measuredAtUtc = DateTimeOffset.UtcNow,
-        mode = "Released stage functions, cached tools, local Git; isolated project cache; "
+        mode = "Built starter stage functions, cached tools, local Git; isolated project cache; "
             + (npmMode ? "pinned npm install with existing npm cache; " : "no npm install; ") + "no visible editor or external application writes",
+        sdkWarmedBeforeCreate = warmMode,
         projectLocation,
         unmeasured = new[] { "first-time tool download and installation", "ServiceNow sign-in and connection setup", "empty npm download cache", "GitHub authentication/publication", "visible editor startup", "AI planning", "import/conversion" },
         measurements, verification, progress, failure

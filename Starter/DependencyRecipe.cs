@@ -21,6 +21,17 @@ internal static class DependencyRecipe
     internal static bool Matches(JsonObject manifest) => CanonicalManifest(manifest) == ManifestIdentity;
     internal static bool MatchesLock(JsonObject npmLock) => NormalizeLock(npmLock) == LockIdentity;
 
+    internal static void ApplyReviewedOverrides(JsonObject manifest)
+    {
+        var baseline = Manifest;
+        var overrides = baseline["overrides"]?.DeepClone();
+        baseline.Remove("overrides");
+        // Only the unchanged SDK base scaffold receives the reviewed patch graph.
+        // Custom manifests and user-supplied overrides retain their own contract.
+        if (overrides is not null && CanonicalManifest(manifest) == CanonicalManifest(baseline))
+            manifest["overrides"] = overrides;
+    }
+
     internal static string CanonicalManifest(JsonObject manifest)
     {
         var copy = manifest.DeepClone().AsObject();

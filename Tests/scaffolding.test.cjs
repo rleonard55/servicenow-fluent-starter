@@ -1,6 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -91,6 +94,40 @@ test('SDK validation errors fail scaffolding', () => {
         assert.match(result.stderr, /package/i);
         assert.equal(fs.existsSync(path.join(root, 'now.config.json')), false);
     } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('warmed helper creates fresh identities and refuses nonempty projects', { timeout: 30000 }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fluent-warm-scaffold-'));
+    const child = spawn(process.execPath, ['--eval', script, '--', '--worker', sdk, '4.14.3'],
+        { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+    const closed = once(child, 'close');
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const errors = [];
+    child.stderr.on('data', data => errors.push(data.toString()));
+    try {
+        assert.equal(JSON.parse((await lines.next()).value).ready, true, errors.join(''));
+        const ids = [];
+        for (const id of ['one', 'two']) {
+            const project = path.join(root, id);
+            fs.mkdirSync(project);
+            child.stdin.write(JSON.stringify({ id, project, name: 'Warm scaffold', packageName: 'warm-scaffold', scope: 'x_fluent_warm' }) + '\n');
+            assert.deepEqual(JSON.parse((await lines.next()).value), { id, success: true });
+            ids.push(JSON.parse(fs.readFileSync(path.join(project, 'now.config.json'))).scopeId);
+        }
+        assert.notEqual(ids[0], ids[1]);
+        child.stdin.write(JSON.stringify({ id: 'occupied', project: path.join(root, 'one'), name: 'Warm scaffold', packageName: 'warm-scaffold', scope: 'x_fluent_warm' }) + '\n');
+        const response = JSON.parse((await lines.next()).value);
+        assert.equal(response.id, 'occupied');
+        assert.equal(response.success, false);
+        assert.match(response.error, /empty/i);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'one', 'now.config.json'))).scopeId, ids[0]);
+        child.stdin.end();
+        assert.equal((await closed)[0], 0, errors.join(''));
+    } finally {
+        child.kill();
+        await closed;
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
