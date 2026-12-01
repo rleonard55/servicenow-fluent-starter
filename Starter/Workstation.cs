@@ -27,7 +27,7 @@ internal static partial class Workstation
     private static readonly string NodeDirectory = Path.Combine(Tools, $"node-v{NodeVersion}-win-x64");
     private static readonly string Node = Path.Combine(NodeDirectory, "node.exe");
     private static readonly string Npm = Path.Combine(NodeDirectory, "node_modules", "npm", "bin", "npm-cli.js");
-    private static readonly string SdkDirectory = Path.Combine(Tools, $"sdk-{SdkVersion}");
+    private static readonly string SdkDirectory = Path.Combine(Tools, DependencyRecipe.SdkDirectoryName);
     private static readonly string SdkEntry = SdkEntryIn(SdkDirectory);
     private static readonly string MinGit = Path.Combine(Tools, "MinGit-2.56.1");
     private static readonly string GitHubDirectory = Path.Combine(Tools, "gh_2.106.0_windows_amd64");
@@ -434,24 +434,30 @@ internal static partial class Workstation
         bool useRecipe = true)
     {
         steps.Next("Checking for cached project dependencies…");
+        await RestoreOrInstallDependencies(project, steps.Update, cancellationToken, useRecipe);
+    }
+
+    private static async Task RestoreOrInstallDependencies(string project, Action<string> status, CancellationToken cancellationToken,
+        bool useRecipe = true)
+    {
         var cache = ProjectDependencyCache.ForProject(project, Tools, useRecipe);
         if (cache is { UsesFrozenRecipe: true, IsAvailable: false })
-            await DownloadDependencies(steps.Update, cancellationToken);
+            await DownloadDependencies(status, cancellationToken);
         if (cache is { IsAvailable: true })
         {
-            steps.Update("Restoring project dependencies from the local cache…");
+            status("Restoring project dependencies from the local cache…");
             if (await Task.Run(() => cache.TryRestore(cancellationToken,
-                percent => steps.Update($"Restoring project dependencies from the local cache… {percent}%")), cancellationToken))
+                percent => status($"Restoring project dependencies from the local cache… {percent}%")), cancellationToken))
                 return;
         }
 
         var frozen = cache?.UsesFrozenRecipe == true && await DependencyRecipe.WriteLock(project, cancellationToken);
-        steps.Update(frozen ? "Installing locked project dependencies. A fresh install may take a minute."
+        status(frozen ? "Installing locked project dependencies. A fresh install may take a minute."
             : "Installing project dependencies. A fresh install may take a minute.");
         await InstallWithNpm(project, cancellationToken, frozen);
         if (cache is not null)
         {
-            steps.Update("Caching dependencies for future projects…");
+            status("Caching dependencies for future projects…");
             try { await Task.Run(() => cache.Save(cancellationToken), cancellationToken); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
@@ -661,20 +667,16 @@ internal static partial class Workstation
         timeout.CancelAfter(TimeSpan.FromMinutes(3));
         try
         {
-            var manifest = new
-            {
-                name = "fluent-starter-toolchain",
-                @private = true,
-                dependencies = new Dictionary<string, string> { ["@servicenow/sdk"] = SdkVersion }
-            };
-            await File.WriteAllTextAsync(Path.Combine(staging, "package.json"), JsonSerializer.Serialize(manifest), timeout.Token);
-            var result = await RunNpm(["install", "--prefer-online", "--no-fund"], staging, cancellationToken: timeout.Token);
-            if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
-                throw new InvalidOperationException($"The configured npm registry could not find ServiceNow SDK {SdkVersion}. Check that the registry has this version, then try again.",
-                    new ToolProcess.ToolFailure("Installing the ServiceNow SDK", result));
-            result.RequireSuccess("Installing the ServiceNow SDK");
-            (await ToolProcess.Run(Node, [SdkEntryIn(staging), "--version"], staging, ToolPath, cancellationToken: timeout.Token))
-                .RequireSuccess("Verifying the installed ServiceNow SDK");
+            // Use the same reviewed manifest, overrides, lock and verified cache
+            // as new projects. A new recipe gets a new tool directory, so an old
+            // vendor graph cannot silently satisfy the patched SDK requirement.
+            var manifest = DependencyRecipe.Manifest;
+            manifest["name"] = "fluent-starter-toolchain";
+            await File.WriteAllTextAsync(Path.Combine(staging, "package.json"), manifest.ToJsonString(), timeout.Token);
+            await RestoreOrInstallDependencies(staging, status, timeout.Token);
+            var version = (await ToolProcess.Run(Node, [SdkEntryIn(staging), "--version"], staging, ToolPath, cancellationToken: timeout.Token))
+                .RequireSuccess("Verifying the installed ServiceNow SDK").Trim();
+            if (version != SdkVersion) throw new InvalidDataException("The installed SDK does not match the pinned version.");
 
             try { Directory.Move(staging, SdkDirectory); }
             catch (IOException) when (File.Exists(SdkEntry)) { } // Another wizard finished setup first.

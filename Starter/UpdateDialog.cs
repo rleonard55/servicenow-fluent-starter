@@ -10,15 +10,17 @@ internal sealed class UpdateDialog : Form
         Dock = DockStyle.Top, Height = 10, Maximum = 100, Style = ProgressBarStyle.Marquee, AccessibleName = "Update progress"
     };
     private readonly Button close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
-    private readonly Button restart = new() { Text = "Update and Restart App", AutoSize = true, DialogResult = DialogResult.OK, Visible = false };
+    private readonly Button restart = new() { Text = "Apply update and restart", AutoSize = true, DialogResult = DialogResult.OK, Visible = false };
     private readonly Button details = new() { Text = "Error details", AutoSize = true, Visible = false };
     private bool complete;
+    private bool downloading;
 
     internal UpdateDialog(Version installedVersion, bool applying = false)
     {
         Text = applying ? $"Installing ServiceNow Fluent Starter v{installedVersion}" : $"ServiceNow Fluent Starter v{installedVersion} updates";
         StartPosition = applying ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
-        ClientSize = new Size(468, applying ? 102 : 140);
+        ClientSize = applying ? new Size(468, 102) : new Size(500, 188);
+        if (!applying) status.Height = 96;
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
@@ -33,7 +35,10 @@ internal sealed class UpdateDialog : Form
         footer.Controls.AddRange([close, restart, details]);
         Controls.AddRange([bar, status, footer]);
         if (!applying)
+        {
             CancelButton = close;
+            AcceptButton = close;
+        }
     }
 
     internal void Report(UpdateProgress update)
@@ -46,26 +51,47 @@ internal sealed class UpdateDialog : Form
             bar.Value = percent;
     }
 
-    internal void Finish(ReleaseUpdater.Update? update)
+    internal void FinishCheck(ReleaseUpdater.AvailableUpdate? update)
     {
         complete = true;
         bar.Hide();
         status.Text = update is null
             ? "You're up to date."
-            : $"Version {update.Version} is ready. Update and restart the app now, or close the starter to update later.";
+            : $"Version {update.Version} is available. Apply the update and restart the app now?\n\nAutomatic updates can still install when you close the app.";
         if (update is not null)
         {
             restart.Show();
-            AcceptButton = restart;
+            close.Text = "Not now";
         }
+    }
+
+    internal void BeginDownload(Version version)
+    {
+        complete = false;
+        downloading = true;
+        restart.Hide();
+        close.Text = "Cancel";
+        status.Text = $"Preparing the v{version} update…";
+        bar.Style = ProgressBarStyle.Marquee;
+        bar.Show();
+    }
+
+    internal void FinishDownload()
+    {
+        complete = true;
+        DialogResult = DialogResult.OK;
+        Close();
     }
 
     internal void Fail(Exception error)
     {
         complete = true;
         bar.Hide();
-        var report = new FailureReport("Check for updates", status.Text, error);
-        status.Text = "The update check could not finish. Close this window and try again.";
+        restart.Hide();
+        close.Text = "Close";
+        var report = new FailureReport(downloading ? "Download update" : "Check for updates", status.Text, error);
+        status.Text = downloading ? "The update download could not finish. Close this window and try again."
+            : "The update check could not finish. Close this window and try again.";
         details.Click += (_, _) => FailureDialog.Show(this, report);
         details.Show();
     }

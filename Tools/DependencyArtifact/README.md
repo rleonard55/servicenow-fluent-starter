@@ -9,7 +9,7 @@ dotnet run --project Tools/DependencyArtifact/DependencyArtifact.csproj -- `
   '<pinned-node-directory>/node.exe' '<ignored-output-directory>'
 ```
 
-The tool checks Node/npm versions, uses a unique local staging directory, runs frozen `npm ci`, checks that the lockfile bytes remain unchanged, and audits the complete graph. A failed audit request or any high/critical finding stops artifact creation. Lower findings remain visible in `dependency-audit.json`; zero high/critical findings is not a claim that the graph is free of vulnerabilities. The current reviewed recipe retains SDK 4.14.3 with three transitive patch overrides; see [the recipe](../../Starter/Dependencies/README.md).
+The tool checks Node/npm versions, uses a unique local staging directory, runs frozen `npm ci`, checks that the lockfile bytes remain unchanged, and audits the complete graph. A failed audit request or any high/critical finding stops artifact creation. Lower findings remain visible in `dependency-audit.json`; zero high/critical findings is not a claim that the graph is free of vulnerabilities. The current reviewed recipe retains SDK 4.14.3 with targeted transitive overrides; see [the recipe](../../Starter/Dependencies/README.md). The workstation SDK also consumes this frozen graph and cache. The v0.1.30 recipe audits at zero findings across all severities as of December 1, 2026.
 
 On success it saves and validates the archive, writes a SHA-256 sidecar and a package license inventory, then removes staging. It never uploads anything. Existing output filenames are not overwritten. Keep the output directory ignored and separate for each candidate so an old ZIP cannot be mistaken for a successful new run. npm uses the current user's configured registry/cache and may update normal npm logs. Registry diagnostics and configuration are not copied into an asset.
 
@@ -26,7 +26,7 @@ After publication, exercise the production download and verification code agains
 
 ```powershell
 dotnet run --project Tools/DependencyArtifact/DependencyArtifact.csproj -- `
-  --verify-release 0.1.29 '<empty-ignored-verification-directory>'
+  --verify-release 0.1.30 '<empty-ignored-verification-directory>'
 ```
 
 This downloads the matching asset, verifies its release metadata, size, digest, archive paths, and frozen graph, and saves it using the production cache filename. It does not install tools or modify the user's installed starter cache. An already valid cache in the supplied directory returns immediately, so use a new directory to verify network retrieval.

@@ -2,7 +2,7 @@
 
 On Windows x64, download `Install-ServiceNowFluent.exe` from this repository's Releases page and double-click it. The self-contained C# installer adds **ServiceNow Fluent Starter** to the Start menu for the current user. If your Git commit identity is missing, new repos use your GitHub username and GitHub-provided no-reply address as defaults.
 
-The installed wizard checks for stable GitHub releases in the background. Select **Check for updates** in the header to see check and download progress. An update must match GitHub's SHA-256 digest. Select **Update and Restart App** when it is ready, or let the starter apply it when you close the wizard. The installer shows progress while applying the update.
+The installed wizard checks for stable GitHub releases in the background, downloads and verifies them, and applies a ready update when you close the wizard. A manual **Check for updates** checks availability first and tells you whether an update is available. Choose **Apply update and restart** to download or reuse the verified installer and restart, or choose **Not now** to continue working. Cancelling the manual check or download does not cancel the automatic updater; an automatically prepared update can still install when you close the app. Every installer must match GitHub's SHA-256 digest and the selected release version. The installer shows progress while applying the update.
 
 Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow App** in the source workspace. In VS Code or Antigravity, open the Command Palette and run **Fluent Starter: New ServiceNow App**. The Windows installer registers the command in detected editors. Reload an editor that was open during setup. The command works in an empty window and opens the generated project in that window.
 
@@ -17,6 +17,8 @@ Sign in to the planning agent you choose to use its automatic handoff. During au
 The installer prepares a local cache of the pinned project dependencies. When the matching starter release includes a recipe-specific dependency ZIP, setup verifies its GitHub SHA-256 digest, size, paths, and frozen lockfile before using it. An absent or rejected download falls back to pinned `npm ci`. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`. See [dependency asset preparation](Tools/DependencyArtifact/README.md) before publishing this optional asset.
 
 The standard base scaffold uses a bundled, tested dependency lockfile. A cache miss installs that graph with `npm ci`; dependency mismatches fail rather than silently changing the graph. Canonical cache keys ignore JSON property ordering. Custom manifests, project npm configuration, and imported apps retain their normal setup path. See [the dependency recipe](Starter/Dependencies/README.md) for version and update instructions.
+
+The workstation SDK uses this same reviewed graph, including the security overrides, in a directory bound to the recipe identity. After a recipe update, explicit setup prepares that qualified SDK instead of reusing the older vendor graph. It can restore the verified cache or use frozen `npm ci`. Previous SDK directories and saved credentials are preserved; existing projects need their own reviewed dependency update. See [dependency hardening and migration](docs/dependency-hardening.md).
 
 On the same drive, dependencies are extracted beside the local cache before being moved into the project, keeping temporary extraction work outside synced project folders. Projects on another drive use staging beside the project. Dependency restore or installation finishes before Git commit and editor handoff.
 
@@ -56,10 +58,13 @@ Attach `dist/Install-ServiceNowFluent.exe` to a stable GitHub release. The tag m
 dotnet run --project Tests/ToolSetup/ToolSetup.Tests.csproj
 dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj
 dotnet run --project Tests/ScaffoldWorker/ScaffoldWorker.Tests.csproj
+dotnet run --project Tests/SdkToolchain/SdkToolchain.Tests.csproj
 dotnet run --project Tests/WizardLifecycle/WizardLifecycle.Tests.csproj
 ```
 
 These tests exercise concurrent installer coordination, dependency-cache restore, helper process lifecycle, and wizard cancellation using isolated fixtures and invisible window handles. They cover prepared-folder claims, independent concurrent projects, frozen recipe validation, verified release downloads through an HTTP fixture, cancellation, failure cleanup, file integrity, progress, cache eligibility, invalid archives, and custom-manifest preservation. They do not download tools, run npm, or access ServiceNow.
+
+To qualify dependency security fixes and workstation SDK migration, use the isolated installed recipe project and matching dependency asset described in [the hardening checks](docs/dependency-hardening.md#reproduce-the-checks). These opt-in checks exercise real package consumers, bounded malformed inputs, a frozen SDK restore, cancellation, and repeat setup without modifying the installed toolchain or credentials.
 
 To measure real SDK setup, opt into the benchmark using an existing dependency ZIP, the pinned Node executable, the installed SDK entry point, and a disposable project parent:
 
@@ -79,6 +84,14 @@ node --test Tests/scaffolding.test.cjs
 These tests check offline generation, compare every scaffold file with the pinned CLI output except for the fresh app ID, verify independent identities, and check rejection of invalid package names. They also exercise the real warmed helper and its refusal to overwrite an occupied folder. They do not install dependencies, build, or deploy an app.
 
 For timings of each local creation stage, use the opt-in [creation benchmark](Tests/CreationBenchmark/README.md). See the [v0.1.28 measurements and streamlining priorities](docs/benchmarks/2026-12-01-v0.1.28-creation.md) for cold, prepared, npm fallback, and project-location comparisons.
+
+## Test update checks and consent
+
+```text
+dotnet run --project Tests/Updates/Updates.Tests.csproj
+```
+
+These checks use synthetic GitHub responses, local binary fixtures, and invisible dialogs. They verify that a manual check does not download or queue installation, that the prompt requires confirmation, and that manual cancellation leaves automatic staging intact. They also cover automatic installation on exit without restart, confirmed restart selection, failed-transfer recovery, version selection, changed release checksums, and partial-download cleanup. No real update is downloaded, applied, or installed. Visible wizard/restart acceptance remains a separate check.
 
 ## Test editor command registration
 

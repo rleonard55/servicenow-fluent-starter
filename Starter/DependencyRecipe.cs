@@ -16,6 +16,7 @@ internal static class DependencyRecipe
     private static readonly string ManifestIdentity = CanonicalManifest(Manifest);
     private static readonly string LockIdentity = NormalizeLock(JsonNode.Parse(LockText)!.AsObject());
     internal static readonly string Identity = Hash(Toolchain + "|" + ManifestIdentity + "|" + LockIdentity);
+    internal static string SdkDirectoryName => $"sdk-{SdkVersion}-{Identity.ToLowerInvariant()}";
 
     internal static JsonObject Manifest => JsonNode.Parse(ManifestText)!.AsObject();
     internal static bool Matches(JsonObject manifest) => CanonicalManifest(manifest) == ManifestIdentity;

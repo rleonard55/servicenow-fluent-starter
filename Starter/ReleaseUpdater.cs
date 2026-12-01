@@ -18,6 +18,7 @@ internal sealed partial class ReleaseUpdater(HttpClient http, string cachePath)
     private sealed record Release(string TagName, bool Draft, bool Prerelease, Asset[] Assets);
     private sealed record Asset(string Name, string State, long Size, string Digest, string BrowserDownloadUrl);
     internal record Update(Version Version, string Installer);
+    internal record AvailableUpdate(Version Version, string DownloadUrl, long Size, string Digest);
 
     internal static HttpClient CreateClient(Version installedVersion)
     {
@@ -26,10 +27,9 @@ internal sealed partial class ReleaseUpdater(HttpClient http, string cachePath)
         return client;
     }
 
-    internal async Task<Update?> Stage(Version installedVersion, IProgress<UpdateProgress> progress, CancellationToken cancellationToken)
+    internal async Task<AvailableUpdate?> Check(Version installedVersion, IProgress<UpdateProgress> progress, CancellationToken cancellationToken)
     {
         progress.Report(new("Checking GitHub for updates…"));
-        RemoveAppliedUpdates(installedVersion);
         using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         checkTimeout.CancelAfter(TimeSpan.FromSeconds(12));
         var release = await http.GetFromJsonAsync<Release>(LatestRelease, Json, checkTimeout.Token);
@@ -40,9 +40,27 @@ internal sealed partial class ReleaseUpdater(HttpClient http, string cachePath)
 
         var asset = release.Assets?.SingleOrDefault(item => item.Name == AssetName);
         var url = $"https://github.com/{Repository}/releases/download/{release.TagName}/{AssetName}";
-        if (asset is null || asset.State != "uploaded" || asset.BrowserDownloadUrl != url ||
-            asset.Size is <= 0 or > MaximumInstallerSize || !Sha256Pattern().IsMatch(asset.Digest ?? ""))
+        if (asset is null || asset.State != "uploaded" || asset.BrowserDownloadUrl != url)
             throw new InvalidDataException($"Release v{version} does not have a valid Windows installer.");
+
+        var available = new AvailableUpdate(version, url, asset.Size, asset.Digest);
+        Validate(available);
+        return available;
+    }
+
+    internal async Task<Update?> Stage(Version installedVersion, IProgress<UpdateProgress> progress, CancellationToken cancellationToken)
+    {
+        RemoveAppliedUpdates(installedVersion);
+        var available = await Check(installedVersion, progress, cancellationToken);
+        return available is null ? null : await Download(available, progress, cancellationToken);
+    }
+
+    internal async Task<Update> Download(AvailableUpdate asset, IProgress<UpdateProgress> progress, CancellationToken cancellationToken)
+    {
+        Validate(asset);
+        cancellationToken.ThrowIfCancellationRequested();
+        var version = asset.Version;
+        var url = asset.DownloadUrl;
 
         Directory.CreateDirectory(cachePath);
         var installer = Path.Combine(cachePath, $"Install-ServiceNowFluent-{version}.exe");
@@ -99,7 +117,15 @@ internal sealed partial class ReleaseUpdater(HttpClient http, string cachePath)
     }
 
 
-    private static async Task<bool> Matches(string path, Asset asset, Version expectedVersion, CancellationToken cancellationToken)
+    private static void Validate(AvailableUpdate asset)
+    {
+        var url = $"https://github.com/{Repository}/releases/download/v{asset.Version}/{AssetName}";
+        if (asset.Version.Build < 0 || asset.Version.Revision != -1 || asset.DownloadUrl != url
+            || asset.Size is <= 0 or > MaximumInstallerSize || !Sha256Pattern().IsMatch(asset.Digest ?? ""))
+            throw new InvalidDataException($"Release v{asset.Version} does not have a valid Windows installer.");
+    }
+
+    private static async Task<bool> Matches(string path, AvailableUpdate asset, Version expectedVersion, CancellationToken cancellationToken)
     {
         var file = new FileInfo(path);
         if (!file.Exists || file.Length != asset.Size)

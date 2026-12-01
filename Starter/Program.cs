@@ -84,7 +84,6 @@ internal static class Program
         using var http = ReleaseUpdater.CreateClient(version);
         using var closing = new CancellationTokenSource();
         var updater = new ReleaseUpdater(http, Path.Combine(Workstation.Tools, "updates"));
-        Task<ReleaseUpdater.Update?>? staged = null;
         UpdateDialog? openCheck = null;
         var lastProgress = new UpdateProgress("Checking GitHub for updates…");
         var updates = new Progress<UpdateProgress>(update =>
@@ -92,31 +91,22 @@ internal static class Program
             lastProgress = update;
             openCheck?.Report(update);
         });
-        var restart = false;
-
-        Task<ReleaseUpdater.Update?> CheckForUpdates()
-        {
-            if (staged is { IsCompleted: false })
-                return staged;
-            lastProgress = new("Checking GitHub for updates…");
-            return staged = Task.Run(() => updater.Stage(version, updates, closing.Token));
-        }
+        var session = new UpdateSession(updater, version, updates, closing.Token);
+        Task<ReleaseUpdater.Update?>? automatic = null;
 
         wizard.EnableUpdateChecks(() =>
         {
+            using var manual = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             using var dialog = new UpdateDialog(version) { Icon = icon };
-            openCheck = dialog;
+            ReleaseUpdater.AvailableUpdate? available = null;
+            var checkProgress = new Progress<UpdateProgress>(dialog.Report);
             dialog.Shown += async (_, _) =>
             {
-                var check = staged is { IsCompletedSuccessfully: true, Result: not null } ? staged : CheckForUpdates();
-                dialog.Report(lastProgress);
                 try
                 {
-                    var update = await check;
-                    if (update is not null && !wizard.IsDisposed)
-                        wizard.ShowUpdateReady(update.Version);
+                    available = await session.Check(checkProgress, manual.Token);
                     if (!dialog.IsDisposed && dialog.Visible)
-                        dialog.Finish(update);
+                        dialog.FinishCheck(available);
                 }
                 catch (Exception error) when (IsUpdateCheckFailure(error))
                 {
@@ -126,42 +116,70 @@ internal static class Program
             };
             try
             {
-                if (dialog.ShowDialog(wizard) == DialogResult.OK)
+                if (dialog.ShowDialog(wizard) != DialogResult.OK || available is null)
+                    return;
+
+                using var download = new UpdateDialog(version) { Icon = icon };
+                download.BeginDownload(available.Version);
+                ReleaseUpdater.Update? ready = null;
+                openCheck = download;
+                var downloadProgress = new Progress<UpdateProgress>(download.Report);
+                download.Shown += async (_, _) =>
                 {
-                    restart = true;
+                    try
+                    {
+                        // Reuse an automatic transfer if one is running. Closing
+                        // this dialog cancels only the manual wait or transfer.
+                        if (automatic is { IsCompleted: false }) download.Report(lastProgress);
+                        ready = await session.Prepare(available, downloadProgress, manual.Token);
+                        if (!download.IsDisposed && download.Visible)
+                            download.FinishDownload();
+                    }
+                    catch (Exception error) when (IsUpdateCheckFailure(error))
+                    {
+                        if (!download.IsDisposed && download.Visible)
+                            download.Fail(error);
+                    }
+                };
+                if (download.ShowDialog(wizard) == DialogResult.OK && ready is not null)
+                {
+                    session.ConfirmRestart(ready);
                     wizard.Close();
                 }
             }
             finally
             {
                 openCheck = null;
+                manual.Cancel();
             }
         });
         wizard.Shown += async (_, _) =>
         {
             try
             {
-                if (await CheckForUpdates() is { } update && !wizard.IsDisposed)
+                automatic = session.StartAutomatic();
+                if (await automatic is { } update && !wizard.IsDisposed)
                     wizard.ShowUpdateReady(update.Version);
             }
             catch (Exception error) when (IsUpdateCheckFailure(error)) { }
         };
         Application.Run(wizard);
 
-        if (staged is { IsCompletedSuccessfully: true, Result: { } ready })
+        var selected = session.ReadyOnExit;
+        closing.Cancel();
+        if (selected is not null)
         {
-            var installer = new ProcessStartInfo(ready.Installer) { UseShellExecute = false };
+            var installer = new ProcessStartInfo(selected.Installer) { UseShellExecute = false };
             installer.ArgumentList.Add("--apply-update");
             installer.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            if (restart)
+            if (session.Restart)
                 installer.ArgumentList.Add("--restart");
             Process.Start(installer)?.Dispose();
         }
         else
         {
-            closing.Cancel();
-            if (staged is not null)
-                Task.WhenAny(staged, Task.Delay(750)).GetAwaiter().GetResult();
+            if (automatic is not null)
+                Task.WhenAny(automatic, Task.Delay(750)).GetAwaiter().GetResult();
         }
     }
 
