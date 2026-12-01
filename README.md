@@ -18,9 +18,11 @@ The installer prepares a local cache of the pinned project dependencies. Select 
 
 The standard base scaffold uses a bundled, tested dependency lockfile. A cache miss installs that graph with `npm ci`; dependency mismatches fail rather than silently changing the graph. Canonical cache keys ignore JSON property ordering. Custom manifests, project npm configuration, and imported apps retain their normal setup path. See [the dependency recipe](Starter/Dependencies/README.md) for version and update instructions.
 
-On the same drive, dependencies are extracted beside the local cache before being moved into the project, keeping temporary extraction work outside synced project folders. Projects on another drive use staging beside the project. npm installation, cache saving, and the project build remain ordered within each project.
+On the same drive, dependencies are extracted beside the local cache before being moved into the project, keeping temporary extraction work outside synced project folders. Projects on another drive use staging beside the project. Dependency restore or installation finishes before Git commit and editor handoff.
 
-While the wizard is open, it can prepare one dependency folder from the existing local archive without running npm or accessing the network. On the same drive, project creation consumes that prepared folder instead of extracting again. Preparation is replenished after successful creation and cancelled when setup is cancelled or the wizard closes; closing waits for cleanup. This moves preparation ahead of Create rather than removing its cost. The prepared folder uses approximately 300 MB of additional disk space with the current recipe. Each project receives independent files and a personalized lockfile. New apps retain fresh SDK-generated identities; imports preserve the selected app's identity. The local build runs for every project.
+While the wizard is open, it can prepare one dependency folder from the existing local archive without running npm or accessing the network. On the same drive, project creation consumes that prepared folder instead of extracting again. Preparation is replenished after successful creation and cancelled when setup is cancelled or the wizard closes; closing waits for cleanup. This moves preparation ahead of Create rather than removing its cost. The prepared folder uses approximately 300 MB of additional disk space with the current recipe. Each project receives independent files and a personalized lockfile. New apps retain fresh SDK-generated identities; imports preserve the selected app's identity.
+
+New projects use the pinned SDK's `ProjectFactory` API and bundled base template directly. This avoids the CLI's SDK update check, unrelated template-package availability checks, and repeated ServiceNow prefix lookup during scaffolding. Connection setup still establishes the company prefix. Scaffolding validates the generated app identity and package configuration, then restores dependencies. It does not build the empty scaffold before committing or opening the project. Run `npm run build` after implementation; deployment scripts still build and reject scaffold-only output. Imports continue to require a successful local build before creation finishes.
 
 Missing Node.js, Git, and GitHub CLI downloads run concurrently when needed, with each download still verified against its SHA-256 checksum. Setup waits for all installers to stop after cancellation or failure.
 
@@ -62,7 +64,16 @@ To measure real SDK setup, opt into the benchmark using an existing dependency Z
 dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj -- --benchmark <cache.zip> <node.exe> <sdk/bin/index.js> <project-parent>
 ```
 
-This copies the archive into an isolated temporary cache, generates two disposable SDK apps, measures cold and prepared restores separately, verifies both dependency trees byte for byte, checks distinct app IDs, and builds the prepared app locally. It also runs an offline `npm ci` and verifies that the bundled lockfile stays unchanged; this requires the packages to exist in npm's local cache. The SDK may use its normal account lookup during scaffolding. No app is installed or deployed to ServiceNow. All benchmark folders are removed afterward. Run the benchmark separately from other tests to avoid distorting timing.
+This copies the archive into an isolated temporary cache, generates two disposable SDK apps using the production scaffolding helper, measures scaffolding and cold and prepared restores separately, verifies both dependency trees byte for byte, checks distinct app IDs, and builds the prepared app locally as a recipe qualification check. It also runs an offline `npm ci` and verifies that the bundled lockfile stays unchanged; this requires the packages to exist in npm's local cache. Scaffolding does not access ServiceNow or npm. No app is installed or deployed to ServiceNow. All benchmark folders are removed afterward. Run the benchmark separately from other tests to avoid distorting timing.
+
+To check scaffolding against an installed pinned SDK in PowerShell:
+
+```powershell
+$env:FLUENT_TEST_SDK_ENTRY = '<sdk>/bin/index.js'
+node --test Tests/scaffolding.test.cjs
+```
+
+These tests block network connections, compare every scaffold file with the pinned CLI output except for the fresh app ID, verify independent identities, and check rejection of invalid package names. They do not install dependencies, build, or deploy an app.
 
 ## Test editor command registration
 

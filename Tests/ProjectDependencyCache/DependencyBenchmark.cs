@@ -84,8 +84,13 @@ internal static class DependencyBenchmark
     private static async Task Scaffold(string project, string suffix, string node, string sdk, CancellationToken token)
     {
         Directory.CreateDirectory(project);
-        await RunNode(node, [sdk, "init", "--app-name", "Dependency benchmark " + suffix, "--package-name", "benchmark-" + suffix,
-            "--scope-name", "x_fluent_" + suffix, "--template", "base"], project, token);
+        using var source = typeof(DependencyBenchmark).Assembly.GetManifestResourceStream("scaffold-project.cjs")!;
+        using var reader = new StreamReader(source);
+        var script = await reader.ReadToEndAsync(token);
+        var watch = Stopwatch.StartNew();
+        await RunNode(node, ["--eval", script, sdk, "Dependency benchmark " + suffix, "benchmark-" + suffix,
+            "x_fluent_" + suffix, DependencyRecipe.SdkVersion], project, token);
+        Console.WriteLine($"Local SDK scaffold {suffix}: {watch.Elapsed.TotalSeconds:F2}s");
         var path = Path.Combine(project, "package.json");
         var manifest = JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsObject();
         manifest["devDependencies"] = new JsonObject(manifest["devDependencies"]!.AsObject().OrderBy(pair => pair.Key, StringComparer.Ordinal)

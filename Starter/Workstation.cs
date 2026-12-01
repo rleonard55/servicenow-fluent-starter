@@ -204,7 +204,8 @@ internal static partial class Workstation
         var project = Path.Combine(parent, package);
         if (Path.Exists(project))
             throw new IOException("The project folder already exists. Choose a new name or location.");
-        var steps = new ProgressSteps(progress, (repoName is null ? 6 : 8) - (deferEditorOpen ? 1 : 0) + (convertMetadata ? 1 : 0));
+        var steps = new ProgressSteps(progress, (repoName is null ? 6 : 8) - (deferEditorOpen ? 1 : 0)
+            - (existingApp is null ? 1 : 0) + (convertMetadata ? 1 : 0));
         steps.Next("Checking the project tools…");
         await EnsureTools(steps.Update, project: true, github: repoName is not null, cancellationToken: cancellationToken);
         await EnsureSdk(steps.Update, cancellationToken);
@@ -243,11 +244,12 @@ internal static partial class Workstation
             await InstallProjectDependencies(project, steps, cancellationToken, useRecipe: existingApp is null);
             // Deploy scripts are added after restoring dependencies so existing cache keys still match.
             await AddDeploymentCheck(project, connection.Alias, cancellationToken);
-            if (convertMetadata)
+            // New base scaffolds have no app implementation to compile. Imported metadata still needs validation.
+            if (existingApp is not null && convertMetadata)
                 conversionReport = await BuildWithOptionalConversion(project, steps, cancellationToken);
-            else
+            else if (existingApp is not null)
             {
-                steps.Next("Building the Fluent app…");
+                steps.Next("Building the imported app…");
                 (await RunNpm(["run", "build"], project, cancellationToken: cancellationToken)).RequireSuccess("Building the app");
             }
 
@@ -334,8 +336,11 @@ internal static partial class Workstation
     private static async Task ScaffoldProject(string project, string name, string package, string scope,
         string? authAlias = null, CancellationToken cancellationToken = default)
     {
-        (await Sdk(["init", "--app-name", name, "--package-name", package, "--scope-name", scope, "--template", "base"],
-            project, cancellationToken: cancellationToken)).RequireSuccess("Scaffolding the app");
+        await using var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("scaffold-project.cjs")!;
+        using var reader = new StreamReader(source);
+        var script = await reader.ReadToEndAsync(cancellationToken);
+        (await ToolProcess.Run(Node, ["--eval", script, SdkEntry, name, package, scope, SdkVersion],
+            project, ToolPath, cancellationToken: cancellationToken)).RequireSuccess("Scaffolding the app");
         await PinProjectDependencies(project, authAlias, cancellationToken);
     }
 

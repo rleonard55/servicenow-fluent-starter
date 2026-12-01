@@ -11,5 +11,6 @@
     <Compile Include="../../Starter/DependencyRecipe.cs" Link="DependencyRecipe.cs" />
     <EmbeddedResource Include="../../Starter/Dependencies/base.package.json" LogicalName="Dependencies.base.package.json" />
     <EmbeddedResource Include="../../Starter/Dependencies/base.package-lock.json" LogicalName="Dependencies.base.package-lock.json" />
+    <EmbeddedResource Include="../../Starter/scaffold-project.cjs" LogicalName="scaffold-project.cjs" />
   </ItemGroup>
 </Project>
