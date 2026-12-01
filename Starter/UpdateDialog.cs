@@ -10,7 +10,7 @@ internal sealed class UpdateDialog : Form
         Dock = DockStyle.Top, Height = 10, Maximum = 100, Style = ProgressBarStyle.Marquee, AccessibleName = "Update progress"
     };
     private readonly Button close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
-    private readonly Button restart = new() { Text = "Restart and update", AutoSize = true, DialogResult = DialogResult.OK, Visible = false };
+    private readonly Button restart = new() { Text = "Update and Restart App", AutoSize = true, DialogResult = DialogResult.OK, Visible = false };
     private readonly Button details = new() { Text = "Error details", AutoSize = true, Visible = false };
     private bool complete;
 
@@ -52,7 +52,7 @@ internal sealed class UpdateDialog : Form
         bar.Hide();
         status.Text = update is null
             ? "You're up to date."
-            : $"Version {update.Version} is ready. Restart now to update, or close the starter to update later.";
+            : $"Version {update.Version} is ready. Update and restart the app now, or close the starter to update later.";
         if (update is not null)
         {
             restart.Show();

@@ -89,7 +89,7 @@ function activate(context) {
 }
 
 const briefName = 'DESIGN-BRIEF.md';
-const fallbackPrompt = 'Read DESIGN-BRIEF.md and AGENTS.md. Propose an implementation and verification plan for review. Ask about open decisions and wait for approval before implementing.';
+const fallbackPrompt = 'Read DESIGN-BRIEF.md and AGENTS.md. Propose an implementation and verification plan for review. Use interactive question prompts for open decisions, then wait for explicit design approval before implementing.';
 
 async function startPlan(folder, prompt = fallbackPrompt) {
     if (vscode.workspace.isTrusted === false) {
@@ -155,6 +155,44 @@ async function startPlan(folder, prompt = fallbackPrompt) {
 const runningPlans = new Set();
 let planOutput;
 
+async function promptForPlanningInput(questions, token) {
+    if (!Array.isArray(questions) || questions.length < 1 || questions.length > 3
+        || new Set(questions.map(question => question?.id)).size !== questions.length
+        || questions.some(question => !question || typeof question.id !== 'string' || !question.id.trim()
+            || typeof question.question !== 'string' || !question.question.trim()
+            || (question.options != null && (!Array.isArray(question.options)
+                || question.options.some(option => typeof option?.label !== 'string' || !option.label.trim()
+                    || typeof option.description !== 'string')))))
+        throw new Error('Codex returned invalid planning questions.');
+    if (questions.some(question => question.isSecret))
+        throw new Error('Planning cannot request secrets. Use the approved credential setup instead.');
+    const answers = Object.create(null);
+    for (const question of questions) {
+        if (token.isCancellationRequested) return;
+        let answer;
+        if (question.options?.length) {
+            const items = question.options.map(option => ({ label: option.label, detail: option.description }));
+            items.push({ label: 'Write an answer…', custom: true });
+            const choice = await vscode.window.showQuickPick(items, {
+                title: question.header || 'App design question', placeHolder: question.question, ignoreFocusOut: true
+            }, token);
+            if (!choice || token.isCancellationRequested) return;
+            if (!choice.custom) answer = choice.label;
+        }
+        if (answer === undefined) {
+            answer = await vscode.window.showInputBox({
+                title: question.header || 'App design question', prompt: question.question, ignoreFocusOut: true,
+                validateInput: value => value.trim() ? undefined : 'Enter an answer to continue.'
+            }, token);
+            if (answer === undefined || token.isCancellationRequested) return;
+            answer = answer.trim();
+            if (!answer) return;
+        }
+        answers[question.id] = { answers: [answer] };
+    }
+    return { answers };
+}
+
 function runPlan(project, codex, progress, token) {
     if (token.isCancellationRequested)
         return Promise.resolve();
@@ -165,12 +203,20 @@ function runPlan(project, codex, progress, token) {
     const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
     const bundle = path.join(codex.extensionPath, 'bin', 'windows-' + arch, 'codex.exe');
     return new Promise((resolve, reject) => {
-        let thread, failure;
+        let thread, failure, closed = false, cancelled = false;
+        let questionWork = Promise.resolve();
+        const inputCancellation = new vscode.CancellationTokenSource();
         const child = spawn(executable, ['--start-codex-plan', project, bundle], {
             cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
         });
         const lines = createInterface({input: child.stdout, crlfDelay: Infinity});
-        const cancellation = token.onCancellationRequested(() => child.stdin.end('cancel\n'));
+        const stop = error => {
+            if (error) failure = error.message;
+            else cancelled = true;
+            inputCancellation.cancel();
+            if (!closed && !child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end('cancel\n');
+        };
+        const cancellation = token.onCancellationRequested(() => stop());
         child.stdin.on('error', () => {});
         lines.on('line', line => {
             let event;
@@ -178,13 +224,31 @@ function runPlan(project, codex, progress, token) {
             if (typeof event.progress === 'string') progress.report({message: event.progress});
             if (typeof event.delta === 'string') planOutput.append(event.delta);
             if (typeof event.error === 'string') failure = event.error;
+            if (event.inputRequest) {
+                questionWork = questionWork.then(async () => {
+                    if (closed || cancelled || failure) return;
+                    const request = event.inputRequest;
+                    if (typeof request.id !== 'string' && typeof request.id !== 'number')
+                        throw new Error('Codex returned an invalid planning request.');
+                    const result = await promptForPlanningInput(request.params?.questions, inputCancellation.token);
+                    if (closed || cancelled) return;
+                    if (!result) { stop(); return; }
+                    child.stdin.write(JSON.stringify({ inputResponse: { id: request.id, result } }) + '\n');
+                }).catch(stop);
+            }
             if (typeof event.thread === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.thread))
                 thread = event.thread;
         });
-        child.once('error', reject);
-        child.once('close', code => {
+        const cleanup = () => {
+            closed = true;
             cancellation.dispose();
-            if (token.isCancellationRequested) resolve();
+            inputCancellation.cancel();
+            inputCancellation.dispose();
+        };
+        child.once('error', error => { cleanup(); reject(error); });
+        child.once('close', code => {
+            cleanup();
+            if (token.isCancellationRequested || cancelled) resolve();
             else if (code === 0 && thread) resolve(thread);
             else reject(new Error(failure || 'The installed Starter could not start planning. Update the Starter and try again.'));
         });

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace ServiceNowFluent;
 
@@ -34,23 +35,65 @@ internal static partial class CodexPlan
     internal static async Task<int> RunEditorHandoff(string project, string bundledExecutable)
     {
         using var cancellation = new CancellationTokenSource();
+        var replies = Channel.CreateBounded<JsonElement>(4);
         _ = Task.Run(async () =>
         {
             try
             {
-                await Console.In.ReadLineAsync();
+                while (await Console.In.ReadLineAsync(cancellation.Token) is { } line)
+                {
+                    if (line == "cancel")
+                        break;
+                    using var document = JsonDocument.Parse(line);
+                    if (document.RootElement.ValueKind != JsonValueKind.Object
+                        || !document.RootElement.TryGetProperty("inputResponse", out var response)
+                        || response.ValueKind != JsonValueKind.Object
+                        || !replies.Writer.TryWrite(response.Clone()))
+                        throw new InvalidDataException();
+                }
                 await cancellation.CancelAsync();
             }
-            catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error) when (error is IOException or InvalidDataException or ObjectDisposedException or JsonException)
+            {
+                replies.Writer.TryComplete(new InvalidDataException("The editor sent an invalid planning response."));
+            }
         });
         void Send(object message) => Console.WriteLine(JsonSerializer.Serialize(message));
+        async Task<JsonElement> RequestInput(JsonElement request, CancellationToken token)
+        {
+            Send(new { inputRequest = request });
+            while (true)
+            {
+                JsonElement response;
+                try { response = await replies.Reader.ReadAsync(token); }
+                catch (ChannelClosedException) { throw new InvalidDataException("The editor sent an invalid planning response."); }
+                if (!response.TryGetProperty("id", out var responseId)
+                    || responseId.GetRawText() != request.GetProperty("id").GetRawText())
+                    continue;
+                var questions = request.GetProperty("params").GetProperty("questions");
+                if (!response.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object
+                    || !result.TryGetProperty("answers", out var answers) || answers.ValueKind != JsonValueKind.Object
+                    || answers.EnumerateObject().Count() != questions.GetArrayLength())
+                    throw new InvalidDataException("The editor returned an incomplete planning answer.");
+                foreach (var question in questions.EnumerateArray())
+                {
+                    if (!answers.TryGetProperty(question.GetProperty("id").GetString()!, out var answer)
+                        || answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("answers", out var values) || values.ValueKind != JsonValueKind.Array
+                        || values.GetArrayLength() == 0
+                        || values.EnumerateArray().Any(value => value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())))
+                        throw new InvalidDataException("The editor returned an incomplete planning answer.");
+                }
+                return result;
+            }
+        }
         try
         {
             var executable = File.Exists(bundledExecutable) ? bundledExecutable : FindExecutable();
             if (executable is null)
                 throw new InvalidOperationException("Install the Codex extension or Codex Desktop to start a planning conversation.");
             var id = await Start(executable, project, message => Send(new { progress = message }),
-                fragment => Send(new { delta = fragment }), cancellation.Token);
+                fragment => Send(new { delta = fragment }), cancellation.Token, RequestInput);
             Send(new { thread = id });
             return 0;
         }
@@ -63,10 +106,15 @@ internal static partial class CodexPlan
             Send(new { error = error.Message });
             return 1;
         }
+        finally
+        {
+            await cancellation.CancelAsync();
+        }
     }
 
     internal static async Task<Guid> Start(string executable, string project,
-        Action<string> progress, Action<string> delta, CancellationToken cancellationToken)
+        Action<string> progress, Action<string> delta, CancellationToken cancellationToken,
+        Func<JsonElement, CancellationToken, Task<JsonElement>>? requestUserInput = null)
     {
         progress("Connecting to Codex…");
         cancellationToken.ThrowIfCancellationRequested();
@@ -86,12 +134,32 @@ internal static partial class CodexPlan
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start Codex.");
         // Drain diagnostics without copying account or prompt data into the starter's error report.
         var drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        var rpc = new AppServer(process.StandardInput, process.StandardOutput);
+        using var inputLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        EventHandler processExited = (_, _) =>
+        {
+            // An exit notification can already be queued when cleanup detaches the handler.
+            try { inputLifetime.Cancel(); }
+            catch (ObjectDisposedException) { }
+        };
+        process.Exited += processExited;
+        process.EnableRaisingEvents = true;
+        if (process.HasExited)
+            inputLifetime.Cancel();
+        CancellationTokenSource? activeTimeout = null;
+        var timeoutLimit = StartupTimeout;
+        var rpc = new AppServer(process.StandardInput, process.StandardOutput, requestUserInput is null ? null : async (request, _) =>
+        {
+            // Waiting for a person's answer must not consume the model's response timeout.
+            activeTimeout?.CancelAfter(Timeout.InfiniteTimeSpan);
+            try { return await requestUserInput(request, inputLifetime.Token); }
+            finally { activeTimeout?.CancelAfter(timeoutLimit); }
+        });
         var turnCompleted = false;
 
         try
         {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            activeTimeout = startup;
             startup.CancelAfter(StartupTimeout);
             var token = startup.Token;
             await rpc.Call("initialize", new
@@ -131,7 +199,7 @@ internal static partial class CodexPlan
 
             var brief = await File.ReadAllTextAsync(Path.Combine(project, DesignBrief.FileName), token);
             var text = "Plan this ServiceNow Fluent app. " + DesignBrief.PlanningInstructions +
-                " Address each selected component. Include any questions you need answered in your response so the user can reply in the editor.\n\n" + brief;
+                " Address each selected component. Use the interactive question tool for unresolved design decisions so the user can answer directly in the editor. Resolve these decisions before finalizing the plan; do not substitute a list of unanswered questions for interactive prompts.\n\n" + brief;
             // Notifications may arrive before the start acknowledgement.
             var pending = new Queue<JsonElement>();
             var turn = await rpc.Call("turn/start", new
@@ -150,6 +218,9 @@ internal static partial class CodexPlan
 
             progress("Codex is planning…");
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            activeTimeout = wait;
+            timeoutLimit = TurnTimeout;
+            startup.CancelAfter(Timeout.InfiniteTimeSpan);
             wait.CancelAfter(TurnTimeout);
             while (true)
             {
@@ -173,17 +244,22 @@ internal static partial class CodexPlan
                 return id;
             }
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && process.HasExited)
+        {
+            throw new IOException("Codex closed its App Server connection while waiting for an answer.");
+        }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException("Codex took too long to respond. Open the project in Codex to continue planning.");
         }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidDataException)
+        catch (Exception error) when (error is JsonException or KeyNotFoundException)
         {
             // JSON parse errors can contain fragments of server output.
             throw new InvalidOperationException("Codex returned an unexpected App Server response. Check that Codex is up to date.");
         }
         finally
         {
+            process.Exited -= processExited;
             var remainingOutput = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             if (turnCompleted)
             {
@@ -224,7 +300,8 @@ internal static partial class CodexPlan
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString() : null;
 
-    private sealed class AppServer(StreamWriter input, StreamReader output)
+    private sealed class AppServer(StreamWriter input, StreamReader output,
+        Func<JsonElement, CancellationToken, Task<JsonElement>>? requestUserInput)
     {
         private int requestId;
 
@@ -266,8 +343,16 @@ internal static partial class CodexPlan
             var message = document.RootElement;
             if (ReadString(message, "method") is not null && message.TryGetProperty("id", out var id))
             {
-                // The wizard has no approval or input UI. Handle those requests in Codex after handoff.
-                await Send(new { id, error = new { code = -32601, message = "This client does not handle server requests." } }, token);
+                if (ReadString(message, "method") is "item/tool/requestUserInput" or "tool/requestUserInput" && requestUserInput is not null)
+                {
+                    var result = await requestUserInput(message.Clone(), token);
+                    await Send(new { id, result }, token);
+                }
+                else
+                {
+                    // Question answers do not grant tool, filesystem, or deployment permissions.
+                    await Send(new { id, error = new { code = -32601, message = "This client does not handle this server request." } }, token);
+                }
             }
             return message.Clone();
         }

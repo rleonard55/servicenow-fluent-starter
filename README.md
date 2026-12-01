@@ -2,7 +2,7 @@
 
 On Windows x64, download `Install-ServiceNowFluent.exe` from this repository's Releases page and double-click it. The self-contained C# installer adds **ServiceNow Fluent Starter** to the Start menu for the current user. If your Git commit identity is missing, new repos use your GitHub username and GitHub-provided no-reply address as defaults.
 
-The installed wizard checks for stable GitHub releases in the background. Select **Check for updates** in the header to see check and download progress. An update must match GitHub's SHA-256 digest. Select **Restart and update** when it is ready, or let the starter apply it when you close the wizard. The installer shows progress while applying the update.
+The installed wizard checks for stable GitHub releases in the background. Select **Check for updates** in the header to see check and download progress. An update must match GitHub's SHA-256 digest. Select **Update and Restart App** when it is ready, or let the starter apply it when you close the wizard. The installer shows progress while applying the update.
 
 Open the Start menu app, or choose **Tasks: Run Task**, then **New ServiceNow App** in the source workspace. In VS Code or Antigravity, open the Command Palette and run **Fluent Starter: New ServiceNow App**. The Windows installer registers the command in detected editors. Reload an editor that was open during setup. The command works in an empty window and opens the generated project in that window.
 
@@ -12,15 +12,25 @@ After setup, enter a display name and choose a parent folder. The wizard suggest
 
 Select **Continue to design** to add an optional description or choose components, such as a catalog item, record producer, or workspace. Use **Plan with** to select a planning agent independently of **Open project in**. If you choose Codex with VS Code, the wizard opens the project and starts the first turn in Plan mode. Follow progress in the ServiceNow Fluent Plan output channel. VS Code opens the saved Codex conversation after the first response. To retry from an existing project, run **Fluent Starter: Start Codex Plan** from the Command Palette. The design brief is saved locally as `DESIGN-BRIEF.md`. Automatic brief tab opening from the Command Palette requires VS Code 1.102 or later. For other editor choices, the wizard can open a new draft in Codex Desktop. Select Plan mode and send the draft there. After reviewing the plan, switch out of Plan mode in the same conversation and ask Codex to implement it. If the GitHub Copilot, Antigravity, or Claude Code CLI is installed, the wizard can launch that CLI in Plan mode. Editor-only choices copy a prompt for you to paste into the selected chat. Choose **Save brief only** to use any other agent. Leave both design inputs blank to create the project without starting a planning session.
 
-Sign in to the planning agent you choose to use its automatic handoff. When you provide design details, the wizard saves `DESIGN-BRIEF.md` locally and excludes it from Git. If planning is cancelled or the agent is unavailable, open the project in your agent, select Plan mode, and ask it to use the brief.
+Sign in to the planning agent you choose to use its automatic handoff. During automatic Codex planning in VS Code, unresolved design decisions appear as choice or text prompts. Choose an answer or select **Write an answer…** to provide your own. Cancelling a question cancels planning without choosing a default. The starter pauses its response timeout while you answer. These answers clarify the design; implementation and deployment still require explicit approval. When you provide design details, the wizard saves `DESIGN-BRIEF.md` locally and excludes it from Git. If planning is cancelled or the agent is unavailable, open the project in your agent, select Plan mode, and ask it to use the brief.
 
 The installer prepares a local cache of the pinned project dependencies. Select **Skip for now** to defer that work to the first project. Each project restores its own copies and commits its own `package-lock.json`, so a clean clone can install with `npm ci`.
+
+The standard base scaffold uses a bundled, tested dependency lockfile. A cache miss installs that graph with `npm ci`; dependency mismatches fail rather than silently changing the graph. Canonical cache keys ignore JSON property ordering. Custom manifests, project npm configuration, and imported apps retain their normal setup path. See [the dependency recipe](Starter/Dependencies/README.md) for version and update instructions.
+
+On the same drive, dependencies are extracted beside the local cache before being moved into the project, keeping temporary extraction work outside synced project folders. Projects on another drive use staging beside the project. npm installation, cache saving, and the project build remain ordered within each project.
+
+While the wizard is open, it can prepare one dependency folder from the existing local archive without running npm or accessing the network. On the same drive, project creation consumes that prepared folder instead of extracting again. Preparation is replenished after successful creation and cancelled when setup is cancelled or the wizard closes; closing waits for cleanup. This moves preparation ahead of Create rather than removing its cost. The prepared folder uses approximately 300 MB of additional disk space with the current recipe. Each project receives independent files and a personalized lockfile. New apps retain fresh SDK-generated identities; imports preserve the selected app's identity. The local build runs for every project.
+
+Missing Node.js, Git, and GitHub CLI downloads run concurrently when needed, with each download still verified against its SHA-256 checksum. Setup waits for all installers to stop after cancellation or failure.
 
 Use **Cancel setup** during a long setup operation. Files and repositories already created remain available.
 
 If publishing fails, the local project remains in place. Check the named GitHub repo and `git remote -v` before retrying. If `origin` points to the new private repo, run `git push -u origin main` from the project folder.
 
 When an operation fails, choose **Copy report** in the error dialog to capture the step, app version, and tool diagnostics. The report masks common credentials, ServiceNow instance names, and user profile paths. Review it before sharing.
+
+Antigravity's extension CLI can exit with code 134 after installing the command extension and reporting an `antigravityAnalytics` registration error. The starter accepts this specific outcome only when Antigravity's native extension lookup succeeds and the installed manifest and script match the bundled extension. Other failures remain errors. Reload an editor that was open during setup to make the commands available.
 
 Under **Open after creation**, choose **VS Code**, **Antigravity IDE**, or **Project folder**. If Antigravity is unavailable, the project opens in File Explorer. To deploy, run `npm run deploy:dev` from the generated project. It builds locally and stops if the build contains only the scaffold. It uses the authentication alias selected during setup. The generated `AGENTS.md` describes the checks to complete before the first DEV deployment. If Codex cannot read the Windows credential store, run `.\node_modules\.bin\now-sdk.cmd auth --list` from a regular PowerShell terminal in the project under the same Windows account. If it lists the expected alias and instance, use that terminal or an approved SDK command that can access the store.
 
@@ -35,3 +45,40 @@ dotnet publish Starter/ServiceNowFluent.csproj -c Release -r win-x64 --self-cont
 ```
 
 Attach `dist/Install-ServiceNowFluent.exe` to a stable GitHub release. The tag must match the version in the project file, for example `v0.1.1` for version `0.1.1`. The installer includes the .NET runtime. The app calls the official ServiceNow SDK, Git, GitHub CLI, and npm for their respective operations.
+
+## Test project setup
+
+```text
+dotnet run --project Tests/ToolSetup/ToolSetup.Tests.csproj
+dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj
+dotnet run --project Tests/WizardLifecycle/WizardLifecycle.Tests.csproj
+```
+
+These tests exercise concurrent installer coordination, dependency-cache restore, and wizard cancellation using isolated fixtures and invisible window handles. They cover prepared-folder claims, independent concurrent projects, frozen recipe validation, cancellation, failure cleanup, file integrity, progress, cache eligibility, and invalid archives. They do not download tools, run npm, or access ServiceNow.
+
+To measure real SDK setup, opt into the benchmark using an existing dependency ZIP, the pinned Node executable, the installed SDK entry point, and a disposable project parent:
+
+```text
+dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj -- --benchmark <cache.zip> <node.exe> <sdk/bin/index.js> <project-parent>
+```
+
+This copies the archive into an isolated temporary cache, generates two disposable SDK apps, measures cold and prepared restores separately, verifies both dependency trees byte for byte, checks distinct app IDs, and builds the prepared app locally. It also runs an offline `npm ci` and verifies that the bundled lockfile stays unchanged; this requires the packages to exist in npm's local cache. The SDK may use its normal account lookup during scaffolding. No app is installed or deployed to ServiceNow. All benchmark folders are removed afterward. Run the benchmark separately from other tests to avoid distorting timing.
+
+## Test editor command registration
+
+On Windows with the .NET 10 SDK, run:
+
+```text
+dotnet run --project Tests/EditorCommands/EditorCommands.Tests.csproj
+```
+
+The tests exercise the registration code with an isolated editor process fixture. They cover successful installation, verified recovery from the Antigravity crash, and rejection of missing, mismatched, unregistered, or unverifiable extensions. They do not modify installed editors.
+
+## Test interactive planning
+
+```text
+dotnet run --project Tests/CodexPlan/CodexPlan.Tests.csproj
+node --test Tests/planning-input.test.cjs
+```
+
+These tests exercise the planning transport and editor question handling with process and UI fixtures. They cover answer routing, custom and text answers, cancellation, invalid responses, and rejection of tool permission requests. They do not call a model or access ServiceNow. Validate the visible prompts and completed chat handoff in VS Code separately.

@@ -8,7 +8,7 @@ internal sealed record DesignBrief(string Prompt, IReadOnlyList<string> Componen
         "Read AGENTS.md and propose an implementation and verification plan for review. " +
         "Include SDK compatibility and target-instance prerequisites, actor permissions and workflow transitions, " +
         "and the local build and focused ATF checks for the first DEV deployment. " +
-        "Identify activation or browser checks and ask clarifying questions before implementation. " +
+        "Identify activation or browser checks and use interactive question prompts, where supported, to resolve open design decisions before finalizing the plan. " +
         "Leave implementation pending until the user approves the plan in this conversation. If the SDK credential store is inaccessible, " +
         "mark the alias as unverified and check it from a normal local terminal before recommending sign-in.";
 

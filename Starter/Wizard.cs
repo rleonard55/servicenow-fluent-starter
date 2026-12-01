@@ -56,6 +56,9 @@ internal sealed partial class Wizard : Form
     private bool closeAfterCancellation;
     private Workstation.Connection? connection = Workstation.ReadConnection();
     private bool busy;
+    private readonly CancellationTokenSource dependencyPreparationCancellation = new();
+    private Task dependencyPreparation = Task.CompletedTask;
+    private bool waitingForDependencyPreparation;
     private string priorPackage = "";
 
     private readonly EditorHandoff? editorHandoff;
@@ -118,8 +121,9 @@ internal sealed partial class Wizard : Form
         BuildAccounts();
         BuildProject();
         BuildCompletion();
-        FormClosing += (_, e) =>
+        FormClosing += async (_, e) =>
         {
+            dependencyPreparationCancellation.Cancel();
             if (busy)
             {
                 e.Cancel = true;
@@ -127,16 +131,48 @@ internal sealed partial class Wizard : Form
                 RequestCancellation();
             }
             else
+            {
                 instanceLookup?.Cancel();
+                if (!dependencyPreparation.IsCompleted)
+                {
+                    e.Cancel = true;
+                    if (waitingForDependencyPreparation) return;
+                    waitingForDependencyPreparation = true;
+                    Text = "ServiceNow Fluent Starter — closing…";
+                    close.Text = "Closing…";
+                    close.Enabled = false;
+                    await dependencyPreparation;
+                    if (!IsDisposed) BeginInvoke((Action)Close);
+                }
+            }
         };
+        FormClosed += (_, _) => dependencyPreparationCancellation.Dispose();
         Shown += (_, _) =>
         {
+            StartDependencyPreparation();
             if (connection is null)
                 _ = OpenConnections();
             else
                 ShowStep(false);
             CenterToScreen();
         };
+    }
+
+    private void StartDependencyPreparation()
+    {
+        if (!dependencyPreparation.IsCompleted || dependencyPreparationCancellation.IsCancellationRequested) return;
+        dependencyPreparation = Task.Run(async () =>
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(dependencyPreparationCancellation.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            try { await Workstation.PrepareAvailableDependencies(timeout.Token); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                var report = new FailureReport("Prepare local dependencies", "Prepare the next project's dependencies", error);
+                Trace.TraceWarning(report.Summary);
+            }
+        });
     }
 
     internal void EnableUpdateChecks(Action check)
@@ -323,7 +359,10 @@ internal sealed partial class Wizard : Form
                 if (!preferencesSaved)
                     result += "\n\nThe wizard could not save your preferences.";
                 if (!IsDisposed && !closeAfterCancellation)
+                {
                     ShowCompletion(result);
+                    StartDependencyPreparation();
+                }
             }
         };
     }
@@ -583,6 +622,11 @@ internal sealed partial class Wizard : Form
         }
         finally
         {
+            if (cancellation.IsCancellationRequested)
+            {
+                dependencyPreparationCancellation.Cancel();
+                await dependencyPreparation;
+            }
             busy = false;
             currentOperation = null;
             CancelButton = previousCancel;
@@ -636,6 +680,7 @@ internal sealed partial class Wizard : Form
             return;
         cancelOperation.Enabled = false;
         UpdateStatus("Cancelling setup…");
+        dependencyPreparationCancellation.Cancel();
         _ = cancellation.CancelAsync();
     }
 

@@ -18,8 +18,8 @@ internal static partial class Workstation
         public override string ToString() => $"{Instance}{InstanceSuffix} ({Alias})";
     }
     private record GitHubAccount(string Login, long Id);
-    private const string NodeVersion = "24.22.3";
-    private const string SdkVersion = "4.14.3";
+    private const string NodeVersion = DependencyRecipe.NodeVersion;
+    private const string SdkVersion = DependencyRecipe.SdkVersion;
     internal static string LocalData { get; } = Environment.GetEnvironmentVariable("LOCALAPPDATA")
         ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     internal static string Tools { get; } = Path.Combine(LocalData, "ServiceNowFluentTools");
@@ -240,7 +240,7 @@ internal static partial class Workstation
                 await instructions.CopyToAsync(file, cancellationToken);
 
             await brief.Save(project, cancellationToken);
-            await InstallProjectDependencies(project, steps, cancellationToken);
+            await InstallProjectDependencies(project, steps, cancellationToken, useRecipe: existingApp is null);
             // Deploy scripts are added after restoring dependencies so existing cache keys still match.
             await AddDeploymentCheck(project, connection.Alias, cancellationToken);
             if (convertMetadata)
@@ -296,18 +296,22 @@ internal static partial class Workstation
         Directory.CreateDirectory(staging);
         try
         {
-            steps.Next("Checking the Fluent project dependency versions…");
-            await ScaffoldProject(staging, "Fluent Starter Cache", "fluent-starter-cache", "x_fluent_cache",
-                cancellationToken: cancellationToken);
+            steps.Next("Checking the pinned project dependency recipe…");
+            await File.WriteAllTextAsync(Path.Combine(staging, "package.json"), DependencyRecipe.Manifest.ToJsonString(), cancellationToken);
             var cache = ProjectDependencyCache.ForProject(staging, Tools)
-                ?? throw new InvalidOperationException("The SDK did not generate a project that supports dependency caching.");
-            if (cache.HasRequiredEntries())
-                return;
-
-            steps.Next("Installing dependencies for new projects…");
-            await InstallWithNpm(staging, cancellationToken);
-            steps.Update("Saving dependencies for new projects…");
-            await Task.Run(() => cache.Save(cancellationToken), cancellationToken);
+                ?? throw new InvalidOperationException("The bundled base manifest does not support dependency caching.");
+            if (!cache.HasRequiredEntries())
+            {
+                steps.Update("Installing locked dependencies for new projects…");
+                if (!await DependencyRecipe.WriteLock(staging, cancellationToken))
+                    throw new InvalidDataException("The bundled dependency recipe could not be applied.");
+                await InstallWithNpm(staging, cancellationToken, frozen: true);
+                steps.Update("Saving dependencies for new projects…");
+                await Task.Run(() => cache.Save(cancellationToken), cancellationToken);
+            }
+            steps.Next("Preparing dependencies for the next project…");
+            if (!await cache.Prepare(cancellationToken))
+                throw new InvalidDataException("The dependency cache could not be prepared.");
         }
         finally
         {
@@ -315,6 +319,14 @@ internal static partial class Workstation
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    internal static async Task PrepareAvailableDependencies(CancellationToken cancellationToken)
+    {
+        // Background preparation uses existing local files only: no SDK initialization, npm, or network.
+        var cache = ProjectDependencyCache.ForRecipe(Tools);
+        if (cache.HasRequiredEntries())
+            await cache.Prepare(cancellationToken);
     }
 
     private static readonly JsonSerializerOptions ManifestFormat = new() { WriteIndented = true };
@@ -370,10 +382,11 @@ internal static partial class Workstation
         return section;
     }
 
-    private static async Task InstallProjectDependencies(string project, ProgressSteps steps, CancellationToken cancellationToken)
+    private static async Task InstallProjectDependencies(string project, ProgressSteps steps, CancellationToken cancellationToken,
+        bool useRecipe = true)
     {
         steps.Next("Checking for cached project dependencies…");
-        var cache = ProjectDependencyCache.ForProject(project, Tools);
+        var cache = ProjectDependencyCache.ForProject(project, Tools, useRecipe);
         if (cache is { IsAvailable: true })
         {
             steps.Update("Restoring project dependencies from the local cache…");
@@ -382,8 +395,10 @@ internal static partial class Workstation
                 return;
         }
 
-        steps.Update("Installing project dependencies. A fresh install may take a minute.");
-        await InstallWithNpm(project, cancellationToken);
+        var frozen = cache?.UsesFrozenRecipe == true && await DependencyRecipe.WriteLock(project, cancellationToken);
+        steps.Update(frozen ? "Installing locked project dependencies. A fresh install may take a minute."
+            : "Installing project dependencies. A fresh install may take a minute.");
+        await InstallWithNpm(project, cancellationToken, frozen);
         if (cache is not null)
         {
             steps.Update("Caching dependencies for future projects…");
@@ -392,11 +407,14 @@ internal static partial class Workstation
         }
     }
 
-    private static async Task InstallWithNpm(string project, CancellationToken cancellationToken)
+    private static async Task InstallWithNpm(string project, CancellationToken cancellationToken, bool frozen = false)
     {
-        var result = await RunNpm(["install", "--prefer-offline", "--no-fund"], project, cancellationToken: cancellationToken);
+        var command = frozen ? "ci" : "install";
+        var result = await RunNpm(frozen ? [command, "--prefer-offline", "--no-fund", "--include=dev"]
+            : [command, "--prefer-offline", "--no-fund"], project, cancellationToken: cancellationToken);
         if (result.ExitCode != 0 && result.Error.Contains("ETARGET", StringComparison.Ordinal))
-            result = await RunNpm(["install", "--prefer-online", "--no-fund"], project, cancellationToken: cancellationToken);
+            result = await RunNpm(frozen ? [command, "--prefer-online", "--no-fund", "--include=dev"]
+                : [command, "--prefer-online", "--no-fund"], project, cancellationToken: cancellationToken);
         result.RequireSuccess("Installing dependencies");
     }
 
@@ -524,27 +542,38 @@ internal static partial class Workstation
     {
         cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Tools);
+        var installers = new List<Func<CancellationToken, Task>>(3);
         if (!NodePresent)
         {
-            status($"Installing Node.js {NodeVersion}…");
-            var name = $"node-v{NodeVersion}-win-x64.zip";
-            var release = $"https://nodejs.org/dist/v{NodeVersion}";
-            var checksums = await Http.GetStringAsync(release + "/SHASUMS256.txt", cancellationToken);
-            var checksum = checksums.Split('\n').Select(line => line.Trim().Split("  ", 2)).Single(entry => entry.Length == 2 && entry[1] == name)[0];
-            await DownloadZip(release + "/" + name, checksum, Tools, cancellationToken);
+            installers.Add(async token =>
+            {
+                status($"Installing Node.js {NodeVersion}…");
+                var name = $"node-v{NodeVersion}-win-x64.zip";
+                var release = $"https://nodejs.org/dist/v{NodeVersion}";
+                var checksums = await Http.GetStringAsync(release + "/SHASUMS256.txt", token);
+                var checksum = checksums.Split('\n').Select(line => line.Trim().Split("  ", 2)).Single(entry => entry.Length == 2 && entry[1] == name)[0];
+                await DownloadZip(release + "/" + name, checksum, Tools, token);
+            });
         }
         if (project && Git is null)
         {
-            status("Installing Git…");
-            await DownloadZip("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
-                "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd", MinGit, cancellationToken);
+            installers.Add(async token =>
+            {
+                status("Installing Git…");
+                await DownloadZip("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
+                    "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd", MinGit, token);
+            });
         }
         if (github && Gh is null)
         {
-            status("Installing GitHub CLI…");
-            await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
-                "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory, cancellationToken);
+            installers.Add(async token =>
+            {
+                status("Installing GitHub CLI…");
+                await DownloadZip("https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_windows_amd64.zip",
+                    "d406f442ca0baa3d3e9c695e9cded1aa48e67dad3294b8947e5ab84f980b4844", GitHubDirectory, token);
+            });
         }
+        await ToolSetup.Run(cancellationToken, installers.ToArray());
         if (!NodePresent || (project && Git is null) || (github && Gh is null))
             throw new InvalidOperationException("Some tools could not be found after installation.");
     }

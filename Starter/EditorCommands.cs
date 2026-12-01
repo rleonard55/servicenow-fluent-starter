@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ServiceNowFluent;
 
@@ -31,9 +34,18 @@ internal static class EditorCommands
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 try
                 {
-                    (await ToolProcess.Run(executable, [cli, "--install-extension", extension], folder.FullName,
-                        cancellationToken: timeout.Token, environment: new Dictionary<string, string> { ["ELECTRON_RUN_AS_NODE"] = "1" }))
-                        .RequireSuccess($"Registering the {name} command");
+                    var result = await ToolProcess.Run(executable, [cli, "--install-extension", extension], folder.FullName,
+                        cancellationToken: timeout.Token, environment: new Dictionary<string, string> { ["ELECTRON_RUN_AS_NODE"] = "1" });
+                    // Antigravity can crash after committing the installation. A success message alone
+                    // is insufficient: require its native lookup and the exact bundled runtime content.
+                    if (destination == ProjectDestination.Antigravity && result.ExitCode == 134
+                        && result.Error.Contains("extensionManagementService depends on antigravityAnalytics which is NOT registered.", StringComparison.Ordinal)
+                        && await VerifyInstalledExtension(executable, cli, folder.FullName, timeout.Token))
+                    {
+                        Trace.TraceWarning("The {0} extension CLI exited with code {1}; native lookup and bundled extension content verified registration.", name, result.ExitCode);
+                        continue;
+                    }
+                    result.RequireSuccess($"Registering the {name} command");
                 }
                 catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
                 {
@@ -45,6 +57,45 @@ internal static class EditorCommands
         {
             File.Delete(extension);
             folder.Delete();
+        }
+    }
+
+    private static async Task<bool> VerifyInstalledExtension(string executable, string cli, string directory, CancellationToken token)
+    {
+        try
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            using var manifest = assembly.GetManifestResourceStream("Editor.package.json");
+            if (manifest is null || JsonNode.Parse(manifest) is not JsonObject expected)
+                return false;
+            var id = $"{expected["publisher"]!.GetValue<string>()}.{expected["name"]!.GetValue<string>()}";
+            var located = await ToolProcess.Run(executable, [cli, "--locate-extension", id], directory,
+                cancellationToken: token, environment: new Dictionary<string, string> { ["ELECTRON_RUN_AS_NODE"] = "1" });
+            if (located.ExitCode != 0)
+                return false;
+            var paths = located.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (paths.Length != 1 || !Path.IsPathFullyQualified(paths[0]))
+                return false;
+            var manifestPath = Path.Combine(paths[0], "package.json");
+            if (new FileInfo(manifestPath).Length > 1024 * 1024
+                || JsonNode.Parse(File.ReadAllText(manifestPath)) is not JsonObject actual)
+                return false;
+            // Editors add installation metadata; all authored manifest fields must still match.
+            actual.Remove("__metadata");
+            if (!JsonNode.DeepEquals(expected, actual))
+                return false;
+            using var script = assembly.GetManifestResourceStream("Editor.extension.js");
+            var scriptPath = Path.Combine(paths[0], "extension.js");
+            if (script is null || new FileInfo(scriptPath).Length != script.Length)
+                return false;
+            using var expectedScript = new MemoryStream();
+            script.CopyTo(expectedScript);
+            return expectedScript.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(scriptPath));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            // Preserve the original installation failure when readback is unavailable or invalid.
+            return false;
         }
     }
 

@@ -1,12 +1,12 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace ServiceNowFluent;
 
-internal sealed class ProjectDependencyCache(string project, string packageName, string archivePath)
+internal sealed partial class ProjectDependencyCache(string project, string packageName, string archivePath,
+    string? legacyArchivePath = null, bool frozenRecipe = false)
 {
     private const string LockFile = "package-lock.json";
     private const string Modules = "node_modules";
@@ -14,24 +14,28 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies"];
     private static readonly JsonSerializerOptions LockFormat = new() { WriteIndented = true };
 
-    internal bool IsAvailable => File.Exists(archivePath);
+    private string SourceArchive => File.Exists(archivePath) ? archivePath : legacyArchivePath ?? archivePath;
+    internal bool UsesFrozenRecipe => frozenRecipe;
+    internal bool IsAvailable => File.Exists(SourceArchive) && (!frozenRecipe || HasRequiredEntries());
 
     internal bool HasRequiredEntries()
     {
         try
         {
-            using var archive = ZipFile.OpenRead(archivePath);
-            return archive.GetEntry(LockFile) is not null && archive.GetEntry("node_modules/.bin/now-sdk.cmd") is not null;
+            using var archive = ZipFile.OpenRead(SourceArchive);
+            return archive.GetEntry(LockFile) is { } entry && archive.GetEntry("node_modules/.bin/now-sdk.cmd") is not null
+                && (!frozenRecipe || ValidFrozenLock(entry));
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         {
             return false;
         }
     }
 
-    internal static ProjectDependencyCache? ForProject(string project, string tools)
+    internal static ProjectDependencyCache? ForProject(string project, string tools, bool useRecipe = true)
     {
-        if (File.Exists(Path.Combine(project, LockFile)) || Directory.Exists(Path.Combine(project, Modules)))
+        if (Path.Exists(Path.Combine(project, LockFile)) || Path.Exists(Path.Combine(project, Modules))
+            || Path.Exists(Path.Combine(project, ".npmrc")) || Path.Exists(Path.Combine(project, "npm-shrinkwrap.json")))
             return null;
 
         if (JsonNode.Parse(File.ReadAllText(Path.Combine(project, "package.json"))) is not JsonObject manifest ||
@@ -46,33 +50,77 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         }
         manifest.Remove("name");
 
-        // The scaffold pins Node and direct dependencies in this manifest. Project names and auth aliases vary.
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToJsonString())));
-        return new ProjectDependencyCache(project, name, Path.Combine(tools, "project-dependencies-v1", key + ".zip"));
+        return ForManifest(project, name, manifest, tools, useRecipe);
+    }
+
+    internal static ProjectDependencyCache ForRecipe(string tools) => ForManifest(Path.Combine(tools, ".base-recipe"),
+        "fluent-starter-dependencies", DependencyRecipe.Manifest, tools, useRecipe: true);
+
+    private static ProjectDependencyCache ForManifest(string project, string name, JsonObject manifest, string tools, bool useRecipe)
+    {
+        var legacyManifest = manifest.DeepClone().AsObject();
+        legacyManifest.Remove("name");
+        if (legacyManifest["scripts"] is JsonObject scripts) scripts.Remove("deploy:dev");
+        var legacyKey = DependencyRecipe.Hash(legacyManifest.ToJsonString());
+        var frozen = useRecipe && DependencyRecipe.Matches(manifest);
+        var key = DependencyRecipe.Hash(DependencyRecipe.CanonicalManifest(manifest) + (frozen ? "|" + DependencyRecipe.Identity : ""));
+        var directory = Path.Combine(tools, "project-dependencies-v1");
+        return new(project, name, Path.Combine(directory, key + ".zip"), Path.Combine(directory, legacyKey + ".zip"), frozen);
+    }
+
+    private static bool ValidFrozenLock(ZipArchiveEntry entry)
+    {
+        if (entry.Length > 4 * 1024 * 1024) return false;
+        using var reader = new StreamReader(entry.Open());
+        return JsonNode.Parse(reader.ReadToEnd()) is JsonObject npmLock && DependencyRecipe.MatchesLock(npmLock);
     }
 
     internal async Task<bool> TryRestore(CancellationToken cancellationToken, Action<int>? reportProgress = null)
     {
-        // Stage on the project volume so an interrupted restore never exposes half an install.
-        var staging = Path.Combine(Path.GetDirectoryName(project)!, $".fluent-dependencies-{Guid.NewGuid():N}");
+        // Stage beside the local cache to avoid extracting thousands of files in a synced project.
+        // A different project drive keeps staging beside the project so dependencies can still be moved into place.
+        var cacheDirectory = Path.GetDirectoryName(Path.GetFullPath(archivePath))!;
+        var stagingParent = string.Equals(Path.GetPathRoot(Path.GetFullPath(project)), Path.GetPathRoot(cacheDirectory),
+            StringComparison.OrdinalIgnoreCase) ? cacheDirectory : Path.GetDirectoryName(project)!;
+        var staging = Path.Combine(stagingParent, $".fluent-dependencies-{Guid.NewGuid():N}");
         try
         {
-            await ExtractArchive(staging, cancellationToken, reportProgress);
+            if (stagingParent == cacheDirectory && await Prepare(cancellationToken, reportProgress))
+            {
+                using var lease = await AcquirePreparationLock(cancellationToken);
+                using var source = File.OpenRead(SourceArchive);
+                var fingerprint = Convert.ToHexString(await SHA256.HashDataAsync(source, cancellationToken));
+                if (ReadyIsValid(fingerprint)) Directory.Move(ReadyDirectory, staging);
+            }
+            if (!Directory.Exists(staging)) await ExtractArchive(staging, cancellationToken, reportProgress);
             var modules = Path.Combine(staging, Modules);
             if (!File.Exists(Path.Combine(modules, ".bin", "now-sdk.cmd")))
                 return false;
 
             var lockPath = Path.Combine(staging, LockFile);
             if (JsonNode.Parse(await File.ReadAllTextAsync(lockPath, cancellationToken)) is not JsonObject npmLock ||
-                npmLock["packages"] is not JsonObject packages || packages[""] is not JsonObject rootPackage)
+                npmLock["packages"] is not JsonObject packages || packages[""] is not JsonObject rootPackage
+                || (frozenRecipe && !DependencyRecipe.MatchesLock(npmLock)))
                 return false;
             npmLock["name"] = packageName;
             rootPackage["name"] = packageName;
             await File.WriteAllTextAsync(lockPath, npmLock.ToJsonString(LockFormat) + "\n", cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(modules, Path.Combine(project, Modules));
-            File.Move(lockPath, Path.Combine(project, LockFile));
+            var installedModules = Path.Combine(project, Modules);
+            var installedLock = Path.Combine(project, LockFile);
+            if (Path.Exists(installedModules) || Path.Exists(installedLock)) return false;
+            Directory.Move(modules, installedModules);
+            try { File.Move(lockPath, installedLock); }
+            catch
+            {
+                try { Directory.Move(installedModules, modules); }
+                catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException("Dependency publication could not be rolled back. Inspect the project before retrying setup.", rollback);
+                }
+                throw;
+            }
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
@@ -90,7 +138,8 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
     private async Task ExtractArchive(string staging, CancellationToken cancellationToken, Action<int>? reportProgress)
     {
         // Each worker uses its own reader. Keep the index open so the cache cannot be replaced mid-restore.
-        using var index = ZipFile.OpenRead(archivePath);
+        var sourcePath = SourceArchive;
+        using var index = ZipFile.OpenRead(sourcePath);
         var root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
         var files = new List<(int EntryIndex, string Destination)>(index.Entries.Count);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -129,7 +178,7 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         var options = new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cancellationToken };
         await Parallel.ForEachAsync(Enumerable.Range(0, workers), options, (worker, token) =>
         {
-            using var archive = ZipFile.OpenRead(archivePath);
+            using var archive = ZipFile.OpenRead(sourcePath);
             for (var i = worker; i < files.Count; i += workers)
             {
                 token.ThrowIfCancellationRequested();
@@ -158,6 +207,9 @@ internal sealed class ProjectDependencyCache(string project, string packageName,
         var modules = Path.Combine(project, Modules);
         if (!File.Exists(Path.Combine(modules, ".bin", "now-sdk.cmd")))
             throw new InvalidDataException("The project dependencies are missing the ServiceNow SDK command.");
+        if (frozenRecipe && (JsonNode.Parse(File.ReadAllText(Path.Combine(project, LockFile))) is not JsonObject npmLock
+            || !DependencyRecipe.MatchesLock(npmLock)))
+            throw new InvalidDataException("The installed dependencies do not match the bundled recipe.");
 
         var staging = archivePath + $".{Guid.NewGuid():N}.tmp";
         try
