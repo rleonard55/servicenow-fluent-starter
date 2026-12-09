@@ -23,6 +23,18 @@
 - Consider a workspace when fulfillers regularly triage, manage, or resolve the app's work. Add one when the workflow warrants that dedicated experience.
 - Link the workspace from the app's All menu. Verify that the intended roles can see the link and open the workspace.
 
+### Workspace header search
+
+For each configurable workspace, configure a workspace-specific search context so users can find app records from the search field in the ServiceNow header.
+
+1. In the design, list the searchable tables, record filters, fields users search by, result titles and destinations, and the roles allowed to see each type of record. Include record numbers and common names or titles where users rely on them.
+2. Verify the target release supports AI Search for Next Experience and that it is enabled. In the app scope, create or reuse an **Indexed Source** for each intended table. Reuse an approved active source for a shared table. Create **Search Sources** with the workspace's record filters, link them to a workspace-specific **Search Profile**, and publish the profile. Index existing records and check that indexing completes.
+3. Under **AI Search > Search Experience > Search Applications**, create a workspace-specific **Search Application Configuration** using AI Search and the published profile. In the workspace's UX application, set the string page property `globalSearchDataConfigId` to that configuration's ID. Use `global_search_configurations` to bind the **Workspace Global Search Configuration** and the workspace's search results route. Enable header search in UI Builder or set `chrome_header.privatePage.searchEnabled` to `true` in the workspace's UX page properties.
+4. Keep the search metadata with the scoped app where the target release supports transport. Document any required instance setup, including profile publication and indexing, in the deployment plan. Get approval before changing shared sources, instance-wide search settings, or other shared resources.
+5. After an authorized DEV install or upgrade, search from the header with a representative user role. Confirm that the workspace appears in the search context menu, a known record can be found by number and meaningful text, and a result opens the expected workspace record page. Verify that unrelated tables, records and fields excluded by access rules stay out of results and suggestions. Keep this check in the workflow regression suite where ATF supports the interaction and record a manual smoke test otherwise.
+
+[Configure AI Search](https://www.servicenow.com/docs/r/australia/platform-administration/ai-search/configuring-ais.html) · [Add a workspace to the Unified Navigation search context menu](https://www.servicenow.com/docs/r/australia/platform-administration/search-administration/add-app-search-context-polaris-ui.html) · [Enable search for a newly installed workspace](https://www.servicenow.com/docs/r/australia/platform-administration/ai-search/add-new-srch-app-cfg-ais-next-exp.html)
+
 ## If the app needs reporting
 
 - Agree on the questions, audience, and delivery needs before choosing a reporting surface. Prefer dynamic views with filtering, sorting, and drill-down in lists, portal pages, or dashboards for day-to-day exploration; make these accessible and understandable to the intended users.
