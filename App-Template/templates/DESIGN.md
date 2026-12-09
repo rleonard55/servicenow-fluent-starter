@@ -10,6 +10,9 @@ Record the agreed values from the [Business Application field checklist](../docs
 ## Workflow and exceptions
 ## Security and access matrix
 ## User experiences and scenarios
+
+If the app includes a configurable workspace, follow the [workspace header search standard](../docs/user-experience.md#workspace-header-search). Record the tables, filters, search fields, result destinations, and roles in the design and include a search scenario in the acceptance criteria.
+
 ## Configuration and integrations
 ## Acceptance criteria
 ## Approval
