@@ -13,4 +13,33 @@
 - In the Business Applications list, select only the intended record. In the app's scope, choose **Create Application File** and set **Load When** to **New Install**. Keep the resulting Metadata Snapshot in the app source and release artifact. A standard first install must load the Business Application without selecting demo data.
 - Before packaging, reconcile the record against the target CMDB so an existing Business Application is reused. Resolve any instance-specific user and group references through the authorized CMDB process. Keep later ownership changes in the CMDB. When an approved change belongs in the first-install data, refresh the existing snapshot in the same scope and load mode. For an existing installation that lacks the record, use an approved one-time CMDB registration because **New Install** snapshots load only on first install.
 
+### Business Application field checklist
+
+Confirm these values in the approved design and enter them in the Business Applications view. Use the field labels and choices that are active on the target instance.
+
+| Field | Value to enter |
+| --- | --- |
+| Name and Description | Use the app's agreed business name and summarize the process it supports, who uses it, and what it delivers. |
+| Department | Select the existing department responsible for the business process. |
+| Business owner | Select the person accountable for business change decisions and communications. |
+| Managed by group | Select the group that manages the app's operation and lifecycle. |
+| IT Application owner and Support group | When assigned, record the accountable IT owner and the team responsible for day-to-day support. |
+| User base | Select the range that matches the active end-user count. During design, record the expected range as an estimate and verify it after rollout. |
+| Application URL | For apps with a user-facing entry point, use the approved production entry point once it is available. |
+| Life Cycle Stage and Life Cycle Stage Status | Record the actual lifecycle. Use **Operational / In Use** for an app confirmed in active production use and verify the Install Status is consistent. |
+| Business criticality and Data classification | Confirm the applicable values with the accountable business or data owner using the organization's definitions. |
+| Uses AI | If this field exists, confirm the value against the app's actual behavior. |
+
+For a custom scoped app built in-house on a ServiceNow cloud instance, use these defaults where they match the deployment:
+
+| Field | Default |
+| --- | --- |
+| Application type | **Homegrown** for an app built in-house. |
+| Platform | **ServiceNow** for an app running on the ServiceNow platform. |
+| Install type | **Cloud** for a ServiceNow cloud deployment. Use the applicable hosting choice for other deployments. |
+| Architecture type and Platform Host | Use **Platform Application** when a valid ServiceNow Platform Host record can be selected. If the app runs in a browser and the platform host is not modeled, use **Web Based** and record the missing host link. |
+| Technology stack | Enter a value when an available choice describes the actual stack. |
+
+For any app-specific value still pending, record who will confirm it in `DESIGN.md`. Before packaging, verify the resolved fields on the Business Application and identify which values can be carried safely in the first-install snapshot.
+
 [ServiceNow Business Application form](https://www.servicenow.com/docs/r/australia/application-portfolio-management/eaw-business-application-form.html) · [Create application files for application data](https://www.servicenow.com/docs/r/application-development/t_IncludeApplicationData.html)
