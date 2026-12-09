@@ -14,7 +14,13 @@
     <PathMap>$(MSBuildProjectDirectory)=/_/Starter</PathMap>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../App-AGENTS.md" LogicalName="App-AGENTS.md" />
+    <EmbeddedResource Include="../App-Template/AGENTS.md" LogicalName="AppTemplate/AGENTS.md" />
+    <EmbeddedResource Include="../App-Template/.vscode/tasks.json" LogicalName="AppTemplate/.vscode/tasks.json" />
+    <EmbeddedResource Include="../App-Template/docs/*.md" LogicalName="AppTemplate/docs/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../App-Template/patterns/*.md" LogicalName="AppTemplate/patterns/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../App-Template/scripts/*.md;../App-Template/scripts/*.mjs" LogicalName="AppTemplate/scripts/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../App-Template/templates/*.md" LogicalName="AppTemplate/templates/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../App-Template/tests/*.md" LogicalName="AppTemplate/tests/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Dependencies/base.package.json" LogicalName="Dependencies.base.package.json" />
     <EmbeddedResource Include="Dependencies/base.package-lock.json" LogicalName="Dependencies.base.package-lock.json" />
     <EmbeddedResource Include="verify-deploy.mjs" LogicalName="verify-deploy.mjs" />

@@ -42,6 +42,12 @@ Under **Open after creation**, choose **VS Code**, **Antigravity IDE**, or **Pro
 
 To edit a scoped app already on the selected instance, choose **Import from ServiceNow**, pick the app listed on that instance, and choose its project folder and editor. Import preserves the application scope and ID and creates a local Git repository by default. Select **Convert supported metadata to Fluent** if you want the SDK to convert the imported update records it supports. Other metadata stays in XML. If conversion or its build fails, the wizard restores the original XML and tries the local build again. Open the original repository when the app already has source control history you want to keep. The SDK downloads the metadata for the selected app from the instance into a new folder and verifies a local build. Deploy separately when the changes are ready.
 
+## Work in a generated VS Code project
+
+New and imported projects include the [Fluent application framework](App-Template/AGENTS.md) in their initial commit. Open the application folder itself in VS Code so Codex and GitHub Copilot can use the root `AGENTS.md`. It routes agents to the standards in `docs/` as work moves from design to implementation and validation. Use `templates/` to start project records as needed. See `patterns/` for the reference catalog and `tests/agent-regression.md` for manual agent evaluation cases.
+
+Run **Tasks: Run Task → ServiceNow: Project Preflight** or `node scripts/preflight.mjs` from the application folder. The task requires Node and Git on the VS Code session's `PATH`. It checks the instruction links, local Git state, and evidence of SDK setup entirely offline. See [preflight usage](App-Template/scripts/README.md) for how to interpret its JSON result. The starter embeds these files in the installer. Projects created with an earlier version keep their existing files.
+
 ## Build the installer
 
 With the .NET 10 SDK on Windows, run:
@@ -60,9 +66,12 @@ dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.c
 dotnet run --project Tests/ScaffoldWorker/ScaffoldWorker.Tests.csproj
 dotnet run --project Tests/SdkToolchain/SdkToolchain.Tests.csproj
 dotnet run --project Tests/WizardLifecycle/WizardLifecycle.Tests.csproj
+dotnet run --project Tests/AppTemplate/AppTemplate.Tests.csproj
 ```
 
 These tests exercise concurrent installer coordination, dependency-cache restore, helper process lifecycle, and wizard cancellation using isolated fixtures and invisible window handles. They cover prepared-folder claims, independent concurrent projects, frozen recipe validation, verified release downloads through an HTTP fixture, cancellation, failure cleanup, file integrity, progress, cache eligibility, invalid archives, and custom-manifest preservation. They do not download tools, run npm, or access ServiceNow.
+
+The app template test uses Node and Git on `PATH` to verify the embedded framework, VS Code task, and preflight checks in a disposable generated project layout.
 
 To qualify dependency security fixes and workstation SDK migration, use the isolated installed recipe project and matching dependency asset described in [the hardening checks](docs/dependency-hardening.md#reproduce-the-checks). These opt-in checks exercise real package consumers, bounded malformed inputs, a frozen SDK restore, cancellation, and repeat setup without modifying the installed toolchain or credentials.
 
