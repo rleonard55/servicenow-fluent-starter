@@ -239,9 +239,7 @@ internal static partial class Workstation
                 steps.Next("Downloading the app from ServiceNow…");
                 await ImportProject(project, package, existingApp, connection.Alias, cancellationToken);
             }
-            await using var instructions = Assembly.GetExecutingAssembly().GetManifestResourceStream("App-AGENTS.md")!;
-            await using (var file = File.Create(Path.Combine(project, "AGENTS.md")))
-                await instructions.CopyToAsync(file, cancellationToken);
+            await AppTemplate.CopyTo(project, cancellationToken);
 
             await brief.Save(project, cancellationToken);
             await InstallProjectDependencies(project, steps, cancellationToken, useRecipe: existingApp is null);

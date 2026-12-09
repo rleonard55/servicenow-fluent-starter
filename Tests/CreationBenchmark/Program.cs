@@ -114,9 +114,8 @@ internal sealed class CreationBenchmark
                     : Invoke("ScaffoldProjectUsingWorker", project, "Creation benchmark", package, "x_fluent_bench", "benchmark-local", worker, timeout.Token));
                 await Measure(scenario, "app instructions and design brief", async () =>
                 {
-                    await using var source = assembly.GetManifestResourceStream("App-AGENTS.md")!;
-                    await using var target = File.Create(Path.Combine(project, "AGENTS.md"));
-                    await source.CopyToAsync(target, timeout.Token);
+                    var templateType = assembly.GetType("ServiceNowFluent.AppTemplate", true)!;
+                    await Await(Call(templateType, "CopyTo", null, project, timeout.Token));
                     var briefType = assembly.GetType("ServiceNowFluent.DesignBrief", true)!;
                     var brief = Activator.CreateInstance(briefType, Instance, null, ["Local creation timing fixture.", Array.Empty<string>()], null)!;
                     await Await(Call(briefType, "Save", brief, project, timeout.Token));

@@ -1,0 +1,8 @@
+# Application design
+
+## Design agreement before implementation
+
+- Do not begin app implementation until the user explicitly agrees to the design, minimum viable product (MVP) scope, acceptance criteria, and ordered roadmap. Start with a coherent MVP that delivers the core user outcome. Identify the remaining features and the order in which they should be added, with dependencies and reasons for that order.
+- Use a planning phase (Plan mode if available) to develop the design and request answers to outstanding design questions. Use the planning agent's interactive question prompts where supported so the user can answer each decision directly, with clear choices and a way to give a different answer. Use concise text questions when interactive prompts are unavailable. Record decisions, assumptions, and unresolved questions. Resolve questions that materially affect scope, security, data integrity, or the user experience before asking for design agreement. Answers to clarification questions do not constitute approval to implement or deploy.
+- Before building, present a workflow, infographic, structured outline, or another suitable representation of the proposed app. Show the actors, key steps, decisions, exceptions, and expected outcomes. Walk through representative scenarios with the user so they can test the plan and confirm alignment. Include view sketches when layout or information presentation needs agreement.
+- After agreement, implement the approved MVP in the project source and verify the generated app metadata. Implement only in the authorized project working tree. Obtain renewed agreement before materially changing the approved design or adding roadmap features to the MVP.
