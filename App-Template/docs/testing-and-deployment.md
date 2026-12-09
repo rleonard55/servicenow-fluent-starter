@@ -16,9 +16,14 @@
 - Prepare a coherent candidate with its ATF cases before installing it. Run the pinned SDK build, fix build errors, and inspect generated metadata when a workflow, ACL, or ATF reference is uncertain. Use the approved DEV installation to test platform behavior after those build checks pass.
 - Run a focused ATF smoke test after installation. If it fails, inspect the exact app scope, suite run, and failed step. Verify table and field names against the target schema and extract script text from XML elements or CDATA before comparing scripts. Isolate fixture and environment failures from app defects before rebuilding, reinstalling, or rerunning affected tests.
 
+## Verify the Business Application package
+
+- Inspect the release artifact for exactly one scoped Metadata Snapshot for the intended Business Application. Verify the target table and record identity in the payload, and verify **New Install** as the load mode (`unload`). On an authorized clean test instance, perform a standard first install and confirm the record exists exactly once with the expected identity. Verify that an upgrade preserves the existing Business Application and its ownership. Record package inspection, first-install behavior, and upgrade behavior as separate checks.
+
 ## Automated Test Framework
 
-- Plan ATF coverage as each feature is built. Cover core user and admin actions, key workflow transitions, and expected outcomes.
+- Build an app-specific Automated Test Framework (ATF) suite for the core workflows of each new app. For existing apps, reuse or establish the suite and add coverage when a change affects a core journey or exposes a gap. Use the normal entry point and intended user role, including Employee Center for requester-facing workflows. Verify that a successful journey produces the expected persisted record and downstream outcome. Cover a meaningful rejection or failure path, such as missing required evidence or a denied transition.
+- Use synthetic users and records in an authorized non-production instance. For workflows that send notifications or invoke integrations, verify the intended output with delivery isolated from real recipients and systems. Run the focused workflow suite after an authorized install or upgrade and record the suite result.
 - Use separate test users for record owners, other app users, app admins, and users without app roles. Verify permitted and denied record operations, including delete, and check app menu and module visibility for each role.
 - Create representative test users with the intended baseline platform roles and the minimum app roles each actor needs. Confirm native access prerequisites on the target instance. Grant app roles through the same path the app expects in use.
 - For access checks, create persisted fixtures through the relevant app path, such as ordering the catalog item when testing requester access. Pass the record ID to later steps and reload a fresh record under each test identity. Use ACL-aware operations or native UI steps for actor assertions.
