@@ -48,6 +48,10 @@ New and imported projects include the [Fluent application framework](App-Templat
 
 Run **Tasks: Run Task → ServiceNow: Project Preflight** or `node scripts/preflight.mjs` from the application folder. The task requires Node and Git on the VS Code session's `PATH`. It checks the instruction links, local Git state, and evidence of SDK setup entirely offline. See [preflight usage](App-Template/scripts/README.md) for how to interpret its JSON result. The starter embeds these files in the installer. Projects created with an earlier version keep their existing files.
 
+### Keep shared guidance in sync
+
+The companion Fluent workspace maintains the shared application standards for hosted development. Starter ships those standards from [App-Template](App-Template/) in projects created or imported on Windows. When shared application guidance changes in either repository, update its counterpart in the same review cycle. Compare the two changes and merge them together. Keep Windows and editor setup instructions in Starter and hosted setup instructions in the workspace.
+
 ## Build the installer
 
 With the .NET 10 SDK on Windows, run:
