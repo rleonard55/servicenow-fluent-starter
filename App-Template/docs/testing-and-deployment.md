@@ -18,6 +18,7 @@
 
 ## Verify the Business Application package
 
+- Before publishing to the Application Repository, compare the candidate snapshot with the approved first-install values on the source Business Application. Use **Last updated** to identify recent edits and compare the field values to determine whether the package needs a refresh. If an approved first-install value has changed, use **Create Application File** in the same app scope with **New Install** to refresh the existing snapshot. Bring the refreshed file into source control and verify it in the release candidate before publishing. Record the comparison and any refresh in `VALIDATION.md`.
 - Inspect the release artifact for exactly one scoped Metadata Snapshot for the intended Business Application. Verify the target table and record identity in the payload, and verify **New Install** as the load mode (`unload`). On an authorized clean test instance, perform a standard first install and confirm the record exists exactly once with the expected identity. Verify that an upgrade preserves the existing Business Application and its ownership. Record package inspection, first-install behavior, and upgrade behavior as separate checks.
 
 ## Automated Test Framework
