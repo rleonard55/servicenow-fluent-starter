@@ -1,0 +1,86 @@
+name: Stage Starter v0.1.34 assets
+
+on:
+  push:
+    branches:
+      - automation/starter-v0.1.34-assets
+
+permissions:
+  contents: write
+
+jobs:
+  stage:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_COMMIT: e82d1ede6192517d64fcd7111419d75daafc2be1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Select the exact release source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/starter-assets" | Out-Null
+          Copy-Item .github/starter-v0.1.34-dependency-audit.json "$env:RUNNER_TEMP/starter-assets/dependency-audit.json"
+          git checkout --detach $env:RELEASE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Release checkout failed.' }
+          if ((git rev-parse HEAD) -ne $env:RELEASE_COMMIT) { throw 'Unexpected release commit.' }
+      - name: Verify Windows template, cache, and wizard behavior
+        shell: pwsh
+        run: |
+          dotnet run --project Tests/AppTemplate/AppTemplate.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project Tests/ProjectDependencyCache/ProjectDependencyCache.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project Tests/WizardLifecycle/WizardLifecycle.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the Windows x64 installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish Starter/ServiceNowFluent.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$env:RUNNER_TEMP/starter-publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "$env:RUNNER_TEMP/starter-publish/Install-ServiceNowFluent.exe"
+          $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($installer)
+          if ($version.FileMajorPart -ne 0 -or $version.FileMinorPart -ne 1 -or $version.FileBuildPart -ne 34) { throw 'Unexpected native installer version.' }
+          Copy-Item $installer "$env:RUNNER_TEMP/starter-assets"
+      - name: Verify and stage release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $assets = "$env:RUNNER_TEMP/starter-assets"
+          $draft = gh release view v0.1.34 --repo $repo --json isDraft,targetCommitish,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$draft.isDraft -or $draft.targetCommitish -ne $env:RELEASE_COMMIT -or $draft.assets.Count -ne 0) { throw 'Unexpected draft release.' }
+          gh release download v0.1.33 --repo $repo --pattern 'ProjectDependencies-*.zip*' --pattern dependency-licenses.json --dir $assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $published = gh api "repos/$repo/releases/tags/v0.1.33" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previous = @($published.assets | Where-Object { $_.name -like 'ProjectDependencies-*.zip*' -or $_.name -eq 'dependency-licenses.json' })
+          if ($previous.Count -ne 3) { throw 'Unexpected previous release assets.' }
+          foreach ($asset in $previous) {
+            $file = Get-Item (Join-Path $assets $asset.name)
+            $digest = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset.size -ne $file.Length -or $asset.digest -ne "sha256:$digest") { throw "Digest mismatch: $($asset.name)" }
+          }
+          $files = @(Get-ChildItem -LiteralPath $assets -File | ForEach-Object { $_.FullName })
+          if ($files.Count -ne 5) { throw 'Unexpected release assets.' }
+          gh release upload v0.1.34 @files --repo $repo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $staged = gh api "repos/$repo/releases" --jq '.[] | select(.tag_name == "v0.1.34")' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$staged.draft -or $staged.target_commitish -ne $env:RELEASE_COMMIT -or $staged.assets.Count -ne 5) { throw 'Unexpected staged release.' }
+          foreach ($asset in $staged.assets) {
+            $file = Get-Item (Join-Path $assets $asset.name)
+            $digest = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset.state -ne 'uploaded' -or $asset.size -ne $file.Length -or $asset.digest -ne "sha256:$digest") { throw "Staged asset mismatch: $($asset.name)" }
+            Write-Output "$($asset.name) $($asset.digest)"
+          }

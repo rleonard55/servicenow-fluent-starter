@@ -1,0 +1,141 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@servicenow/sdk": {
+      "name": "@servicenow/sdk",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@servicenow/sdk-api",
+        "@servicenow/sdk-cli"
+      ],
+      "effects": [],
+      "range": ">=2.1.0",
+      "nodes": [
+        "node_modules/@servicenow/sdk"
+      ],
+      "fixAvailable": {
+        "name": "@servicenow/sdk",
+        "version": "2.0.1",
+        "isSemVerMajor": true
+      }
+    },
+    "@servicenow/sdk-api": {
+      "name": "@servicenow/sdk-api",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@servicenow/sdk-build-plugins",
+        "fast-xml-parser"
+      ],
+      "effects": [
+        "@servicenow/sdk",
+        "@servicenow/sdk-cli"
+      ],
+      "range": ">=2.1.0",
+      "nodes": [
+        "node_modules/@servicenow/sdk-api"
+      ],
+      "fixAvailable": {
+        "name": "@servicenow/sdk",
+        "version": "2.0.1",
+        "isSemVerMajor": true
+      }
+    },
+    "@servicenow/sdk-build-plugins": {
+      "name": "@servicenow/sdk-build-plugins",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "fast-xml-parser"
+      ],
+      "effects": [
+        "@servicenow/sdk-api"
+      ],
+      "range": "2.0.1 || >=4.0.0",
+      "nodes": [
+        "node_modules/@servicenow/sdk-build-plugins"
+      ],
+      "fixAvailable": {
+        "name": "@servicenow/sdk",
+        "version": "2.0.1",
+        "isSemVerMajor": true
+      }
+    },
+    "@servicenow/sdk-cli": {
+      "name": "@servicenow/sdk-cli",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@servicenow/sdk-api"
+      ],
+      "effects": [
+        "@servicenow/sdk"
+      ],
+      "range": ">=2.2.1",
+      "nodes": [
+        "node_modules/@servicenow/sdk-cli"
+      ],
+      "fixAvailable": {
+        "name": "@servicenow/sdk",
+        "version": "2.0.1",
+        "isSemVerMajor": true
+      }
+    },
+    "fast-xml-parser": {
+      "name": "fast-xml-parser",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1251098,
+          "name": "fast-xml-parser",
+          "dependency": "fast-xml-parser",
+          "title": "fast-xml-parser: Quadratic-time (ReDoS-class) denial of service in XMLValidator attribute scanner, default options",
+          "url": "https://github.com/advisories/GHSA-7cfw-w2rf-f3jc",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-400",
+            "CWE-1333"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": "<=5.12.0"
+        }
+      ],
+      "effects": [
+        "@servicenow/sdk-api",
+        "@servicenow/sdk-build-plugins"
+      ],
+      "range": "<=5.12.0",
+      "nodes": [
+        "node_modules/fast-xml-parser"
+      ],
+      "fixAvailable": {
+        "name": "@servicenow/sdk",
+        "version": "2.0.1",
+        "isSemVerMajor": true
+      }
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 5,
+      "high": 0,
+      "critical": 0,
+      "total": 5
+    },
+    "dependencies": {
+      "prod": 1,
+      "dev": 522,
+      "optional": 141,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 522
+    }
+  }
+}
